@@ -2,8 +2,9 @@
 
 ## Reporting a vulnerability
 
-Report suspected vulnerabilities privately through GitHub's **Report a
-vulnerability** flow for this repository. Do not open a public issue containing
+Report suspected vulnerabilities through GitHub's private
+[Report a vulnerability](https://github.com/nathanmcnulty/azd-pim/security/advisories/new)
+flow for this repository. Do not open a public issue containing
 credentials, access tokens, tenant or subscription identifiers, webhook URLs,
 callback signatures, Function keys, device or user data, or Microsoft Graph
 payloads. Include the affected component, deployment phase, reproducible
@@ -18,17 +19,14 @@ full PIM configuration in its reports.
 
 ## Supported versions
 
-The latest non-prerelease release is `v1.0.0` (published 2026-08-31). The
-latest release and the current default `main` branch are supported for security
-fixes. Older versions are not guaranteed fixes; release notes will identify
-any changes to this support policy.
+Security fixes are maintained on the default `main` branch only. Release tags,
+including `v1.0.0`, are outside the current security maintenance policy.
 
 ## Response targets
 
-This project is maintained by one person. The maintainer aims to acknowledge a
-private report within 7 calendar days and provide an initial triage or
-next-steps decision within 14 calendar days. These are targets, not a guarantee
-of emergency staffing or remediation time.
+This project has one maintainer, who aims to acknowledge private reports and
+follow up with an initial assessment or next steps as availability allows.
+Response and remediation times vary.
 
 ## Safe disclosure
 
