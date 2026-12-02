@@ -321,6 +321,63 @@ test('establishes a first-run watermark without sending historical activations',
   assertAdministratorSafe(results[0]);
   assert.deepEqual(deliveryResultsFromLogs(logs), results);
   assert.match(logs.at(-1), /Processed 1 activation events; delivered 0/);
+
+  const overlap = createHarness({
+    readState: { exists: true, etag: 'etag-1', value: state },
+    graphPages: [{ value: [matching] }],
+  });
+  const [suppressed] = await pollPimActivations(null, contextCapture().context);
+  assert.equal(suppressed.status, 'alreadyDelivered');
+  assert.equal(suppressed.attempt, 0);
+  assert.equal(suppressed.idempotencyKey, results[0].idempotencyKey);
+  assert.deepEqual(suppressed.evidence, {});
+  assert.equal(callsTo(overlap, (call) => call.method === 'POST').length, 0);
+});
+
+test('matches the pinned PIM acceptance vector and suppresses replay after the exact event is persisted', async () => {
+  setRequiredSettings();
+  const event = activation('event-42', new Date().toISOString(), { correlationId: 'correlation-42' });
+  const initial = createHarness({ graphPages: [{ value: [event] }] });
+  const { context, logs } = contextCapture();
+  const [accepted] = await pollPimActivations(null, context);
+  const { recordedAt, durationMs, ...result } = accepted;
+  assert.equal(new Date(recordedAt).toISOString(), recordedAt);
+  assert.ok(Number.isInteger(durationMs) && durationMs >= 0);
+  // Valid delivery-result fixture from the pinned azd-reference revision, plus PIM environment metadata.
+  assert.deepEqual(result, {
+    schemaVersion: '1.0',
+    eventId: 'event-42',
+    eventType: 'entra.pim.roleActivated',
+    correlationId: 'correlation-42',
+    idempotencyKey: '959a7297c0a6959906bcae516f1179312cb439d30923699f6c1c3cf08351ea37',
+    route: { id: 'admin-primary', audience: 'admin', transport: 'teams.workflowWebhook' },
+    status: 'succeeded',
+    attempt: 1,
+    isTest: false,
+    environment: {
+      name: 'dev',
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      subscriptionId: '22222222-2222-4222-8222-222222222222',
+      resourceGroup: 'rg-pim-dev',
+    },
+    evidence: { httpStatusCode: 202 },
+  });
+  assert.deepEqual(deliveryResultsFromLogs(logs), [accepted]);
+  assertAdministratorSafe(accepted);
+  assert.equal(callsTo(initial, (call) => call.method === 'POST').length, 1);
+  const persisted = JSON.parse(callsTo(initial, (call) => call.method === 'PUT')[0].body);
+  assert.deepEqual(persisted.recent.map(({ id }) => id), [event.id]);
+
+  const replay = createHarness({
+    readState: { exists: true, etag: 'etag-1', value: persisted },
+    graphPages: [{ value: [event] }],
+  });
+  const [duplicate] = await pollPimActivations(null, contextCapture().context);
+  assert.equal(duplicate.status, 'alreadyDelivered');
+  assert.equal(duplicate.attempt, 0);
+  assert.equal(duplicate.idempotencyKey, accepted.idempotencyKey);
+  assert.deepEqual(duplicate.evidence, {});
+  assert.equal(callsTo(replay, (call) => call.method === 'POST').length, 0);
 });
 
 test('follows Graph pagination, filters and sorts events, maps cards, and advances the ETag after each delivery', async () => {
@@ -643,7 +700,10 @@ test('stops the delivery loop if a successful Teams post cannot be watermarked',
   const results = deliveryResultsFromLogs(logs);
   assert.equal(results.length, 1);
   assert.equal(results[0].status, 'succeeded');
+  assert.equal(results[0].attempt, 1);
+  assert.deepEqual(results[0].evidence, { httpStatusCode: 202 });
   assert.equal(results[0].eventId, 'first-event');
+  assert.equal(callsTo(harness, (call) => call.method === 'PUT').length, 1);
   assertAdministratorSafe(results[0]);
 });
 
@@ -675,7 +735,38 @@ test('records a blank webhook as destination unavailable before throwing without
   });
   assert.deepEqual(results[0].evidence, {});
   assertAdministratorSafe(results[0]);
-  assert.equal(callsTo(harness, (call) => call.method === 'PUT').length, 0);
+  assert.equal(callsTo(harness, (call) => call.method === 'POST' || call.method === 'PUT').length, 0);
+});
+
+test('distinguishes unavailable webhook responses from authorization failure and later polling', async () => {
+  setRequiredSettings();
+  const event = activation('unavailable-event', new Date().toISOString());
+  let idempotencyKey;
+  for (const [status, category] of [[404, 'destinationUnavailable'], [410, 'destinationUnavailable'], [403, 'authorization']]) {
+    const harness = createHarness({
+      graphPages: [{ value: [event] }],
+      teamsResponses: [response({ message: 'sensitive-provider-body' }, { status })],
+    });
+    const { context, logs } = contextCapture();
+    await assert.rejects(pollPimActivations(null, context), new RegExp(`TeamsHttp${status}`));
+    const results = deliveryResultsFromLogs(logs);
+    assert.equal(results.length, 1);
+    const [result] = results;
+    assert.equal(result.status, 'failed');
+    assert.equal(result.attempt, 1);
+    assert.deepEqual(result.failure, { category, retryable: false, code: `TeamsHttp${status}` });
+    assert.deepEqual(result.evidence, { httpStatusCode: status });
+    assertAdministratorSafe(result);
+    idempotencyKey ??= result.idempotencyKey;
+    assert.equal(result.idempotencyKey, idempotencyKey);
+    assert.equal(callsTo(harness, (call) => call.method === 'POST').length, 1);
+    assert.equal(callsTo(harness, (call) => call.method === 'PUT').length, 0);
+  }
+  const laterPoll = createHarness({ graphPages: [{ value: [event] }] });
+  const [accepted] = await pollPimActivations(null, contextCapture().context);
+  assert.equal(accepted.status, 'succeeded');
+  assert.equal(accepted.idempotencyKey, idempotencyKey);
+  assert.equal(callsTo(laterPoll, (call) => call.method === 'POST').length, 1);
 });
 
 test('refuses invalid callback destinations before POST and watermark advance', async () => {
@@ -768,6 +859,8 @@ console.log('WIRE_RESULT '+JSON.stringify(outcomes));`;
       assert.equal(requests.every((request) => request.body.type === 'message'), true);
       for (const outcome of outcomes) for (const result of outcome.results) assertAdministratorSafe(result);
       const first = outcomes[0].results[0];
+      assert.equal(outcomes[0].results.length, 1);
+      assert.equal(first.attempt, 1);
       if (mode === 'drop' || mode === 'stall') {
         assert.equal(first.status, 'failed');
         assert.equal(first.failure.category, mode === 'stall' ? 'timeout' : 'unknown');
@@ -782,6 +875,7 @@ console.log('WIRE_RESULT '+JSON.stringify(outcomes));`;
         assert.equal(outcomes[0].writes.length, 0);
       } else {
         assert.equal(first.status, 'succeeded', 'acknowledgement is retained despite failed persistence');
+        assert.deepEqual(first.evidence, { httpStatusCode: 202 });
         assert.match(outcomes[0].error, /HTTP 412/);
       }
       if (repeated) {
