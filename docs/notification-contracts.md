@@ -30,7 +30,7 @@ tenantId + "\n" + eventType + "\n" + eventId + "\n" + route.id
 | --- | --- | --- |
 | Teams Workflow returns 2xx | `succeeded`, attempt 1, with HTTP status | The callback endpoint accepted the POST. This result is logged before the Blob write. |
 | The exact stable event ID is present in the poller's watermark | `alreadyDelivered`, attempt 0 | The poller suppressed a repeat. A baseline entry can produce the same result as a previously accepted and persisted event. The watermark stores IDs and timestamps, with no record of how an ID entered it. |
-| First run intentionally baselines the event | `skipped`, `initialBaseline`, attempt 0 | The poller added the event to the watermark without a POST. |
+| First run selects the event for baselining | `skipped`, `initialBaseline`, attempt 0 | The poller selected the event for suppression and made no POST. It logs the result before adding the event ID to the pending watermark and attempting the conditional Blob write. Verify that the write persisted the exact event ID in that environment before treating the event as checkpointed. |
 | Webhook setting is missing or blank | `failed`, `destinationUnavailable`, `TeamsDestinationMissing`, attempt 0 | There was no configured destination and no POST. |
 | Webhook returns HTTP 404 or 410 | `failed`, `destinationUnavailable`, `TeamsHttp404` or `TeamsHttp410`, attempt 1 | The attempted callback reported an unavailable endpoint. Invalid URLs and authentication or authorization failures have separate categories. |
 | No acknowledgement is received | `failed`, `unknown` or `timeout`, attempt 1 | The outcome is ambiguous. The endpoint may have accepted the POST. |
