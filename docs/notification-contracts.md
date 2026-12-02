@@ -26,12 +26,17 @@ The idempotency key is lowercase SHA-256 over UTF-8 text:
 tenantId + "\n" + eventType + "\n" + eventId + "\n" + route.id
 ```
 
-Results use these states:
+| Polling observation | V1 result | What the evidence establishes |
+| --- | --- | --- |
+| Teams Workflow returns 2xx | `succeeded`, attempt 1, with HTTP status | The callback endpoint accepted the POST. This result is logged before the Blob write. |
+| The exact stable event ID is present in the poller's watermark | `alreadyDelivered`, attempt 0 | The poller suppressed a repeat. A baseline entry can produce the same result as a previously accepted and persisted event. The watermark stores IDs and timestamps, with no record of how an ID entered it. |
+| First run selects the event for baselining | `skipped`, `initialBaseline`, attempt 0 | The poller selected the event for suppression and made no POST. It logs the result before adding the event ID to the pending watermark and attempting the conditional Blob write. Verify that the write persisted the exact event ID in that environment before treating the event as checkpointed. |
+| Webhook setting is missing or blank | `failed`, `destinationUnavailable`, `TeamsDestinationMissing`, attempt 0 | There was no configured destination and no POST. |
+| Webhook returns HTTP 404 or 410 | `failed`, `destinationUnavailable`, `TeamsHttp404` or `TeamsHttp410`, attempt 1 | The attempted callback reported an unavailable endpoint. Invalid URLs and authentication or authorization failures have separate categories. |
+| No acknowledgement is received | `failed`, `unknown` or `timeout`, attempt 1 | The outcome is ambiguous. The endpoint may have accepted the POST. |
+| Blob write returns HTTP 412 after acknowledgement | Earlier `succeeded` remains in the log, followed by a watermark update error | The conditional write failed. Read the current watermark to determine whether the exact event is now tracked. The conflict alone establishes neither prior completion nor a concurrent delivery reservation. |
 
-- `succeeded` after a 2xx HTTP acknowledgement from the Teams Workflow endpoint; this does not prove recipient delivery;
-- `alreadyDelivered` when the stable event ID is already in the watermark;
-- `skipped` with `initialBaseline` when the first run intentionally watermarks existing events; and
-- `failed` with a closed category, retry decision, safe code, and optional HTTP status.
+For exact prior completion at the polling boundary, correlate a 2xx result with a successful watermark write for the same event and environment. Use the stable audit event ID and route key to correlate records. For recipient-visible proof, have an authorized observer confirm the matching card in the intended Teams conversation using its audit event ID and correlation ID. Keep that observation separate from the provider acknowledgement and record only redacted evidence in operator reports.
 
 The result never contains envelope `data`, administrator names, recipient or destination identifiers, webhook URLs, authorization headers, tokens, rendered cards, provider bodies, or raw exceptions. Provider and transport failures are converted to safe codes before logging or throwing. A Teams acknowledgement followed by a watermark-write failure can still result in another callback attempt; the stable event ID and route idempotency key make that at-least-once boundary visible.
 
@@ -45,9 +50,11 @@ Its actual adapter boundary is different: Azure Monitor sends the Common Alert S
 
 The polling adapter accepts only an absolute HTTPS destination without user information, fragments or embedded whitespace/control characters. It makes one POST per evaluated event, handles redirects manually, and bounds waiting for response headers to ten seconds. This fixed deadline leaves room inside the default five-minute polling cadence; it is not a recipient-delivery deadline. Provider bodies are discarded and never used as failure evidence.
 
-No HTTP response is an ambiguous outcome: `TeamsTransportError` uses category `unknown`, or `TeamsAcknowledgementTimeout` uses category `timeout` when the adapter deadline expires. Both are retryable by a later polling invocation, with no immediate retry. A remote service may already have accepted the card. HTTP 408, 429 and 5xx remain retryable; redirects and other invalid requests do not follow a new destination. Failures stop before the event or query watermark advances. A callback acknowledgement followed by a Blob condition failure (412) also leaves the stable event/key eligible for a later attempt. This preserves the existing at-least-once boundary rather than claiming exactly-once delivery.
+No HTTP response produces `TeamsTransportError` (`unknown`) or `TeamsAcknowledgementTimeout` (`timeout`). These and HTTP 408, 429 and 5xx are marked retryable. The adapter makes no immediate retry and follows no redirect. Callback failures stop before advancing the event or query watermark. A later timer invocation can pick up the same event within the bounded query window if its ID remains absent, even when an earlier result carried `retryable: false`. The retry flag describes the failure. The query window and exact watermark membership govern automatic replay.
 
-Local TLS fixtures exercise accept-then-drop, stalled headers, redirects, 408/429/500, and post-acknowledgement state 412, with stable-key replay and secret canaries. Existing missed-window recovery tests retain the bounded checkpoint/replay behavior. These tests prove sender behavior against synthetic endpoints, not a Teams recipient receipt; that live qualification remains PIM-002.
+Before a manual replay, coordinate with the scheduled poller and inspect the exact event's current watermark entry, correlated callback and workflow evidence, and the intended Teams conversation. Preserve the watermark and avoid deleting it or enabling initial-lookback sends to force a retry. If acceptance remains ambiguous or a 412 follows an acknowledgement, reconcile the available evidence before initiating another send. A repeated POST can produce a second card even when it has the same logged route key. For an unavailable destination, confirm the intended webhook configuration before resuming or replaying.
+
+Offline fixtures cover the pinned v1 acceptance vector, replay suppression after a persisted acknowledgement and after a baseline, missing and unavailable destinations, and the conditional-write conflict. Local TLS fixtures exercise accept-then-drop, stalled headers, redirects, HTTP 408/429/500 and later stable-key replay. Recipient-visible qualification remains PIM-002.
 
 ## Optional resource boundary
 
