@@ -112,6 +112,11 @@ try {
     $identifierUri = "api://$($approval.hostname)/$($approval.clientId)"
     $state = Get-OwnershipState
     $checkpoint = [Text.Encoding]::UTF8.GetBytes($state.ToJsonString())
+    # Match the GUI's normal snapshot limit on the exact serialized UTF-8 bytes.
+    # Escaping can expand a readable input. Refuse before either callback or
+    # any staging. Ordinary standalone Save-AzdPimState has no GUI contract.
+    $maximumAdoptionBytes = 1048576
+    if ($checkpoint.Length -gt $maximumAdoptionBytes) { throw 'Adoption checkpoint exceeds the GUI read limit.' }
     $intended = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($checkpoint))
 
     $evidence = & $ReadEvidence $approval

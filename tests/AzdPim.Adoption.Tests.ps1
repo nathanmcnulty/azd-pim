@@ -87,6 +87,18 @@ Describe 'Bounded explicit application adoption' -Skip:(-not $IsLinux) {
             return $calls.confirm -eq 1
         }
     }
+    It 'rejects UTF-8 expansion before evidence, approval or staging' {
+        Set-ExistingState
+        $state = Get-Content -LiteralPath $filePath -Raw | ConvertFrom-Json -AsHashtable
+        $state.contexts.large = 'é' * 180000
+        [IO.File]::WriteAllText($filePath, ($state | ConvertTo-Json -Depth 10 -Compress))
+        (Get-Item -LiteralPath $filePath).Length | Should -BeLessThan 1MB
+        $request.expectedStateSha256 = Get-StateHash
+        Assert-Refused
+        $calls.read | Should -Be 0
+        $calls.confirm | Should -Be 0
+    }
+
     Context 'Standalone writer compatibility' {
         BeforeEach {
             $previousName = $env:AZURE_ENV_NAME
@@ -101,6 +113,15 @@ Describe 'Bounded explicit application adoption' -Skip:(-not $IsLinux) {
             $env:AZURE_ENV_NAME = $previousName
             $env:AZD_PIM_STATE_PATH = $null
             Remove-Module -ModuleInfo $commonModule -Force
+        }
+
+        It 'keeps the native adoption ceiling out of ordinary standalone state' {
+            Set-ExistingState
+            $state = Get-AzdPimState
+            $state.contexts = @{ large = 'a' * 1MB }
+            Save-AzdPimState -State $state
+            (Get-Item -LiteralPath $filePath).Length | Should -BeGreaterThan 1MB
+            (Get-AzdPimState).contexts.large.Length | Should -Be 1MB
         }
 
         It 'blocks ordinary Save while the native root lock is held' {
