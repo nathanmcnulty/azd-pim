@@ -5,6 +5,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      qualify_windows_checkpoint:
+        description: Qualify only the offline Windows checkpoint fixture on the reviewed experiment branch
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -15,6 +21,10 @@ concurrency:
 
 jobs:
   validate:
+    # A missing opt-in on the experiment ref must never start general validation.
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      (github.ref != 'refs/heads/codex/pim-windows-558036d' && !inputs.qualify_windows_checkpoint)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -84,3 +94,61 @@ jobs:
 
       - name: Confirm validation left the checkout clean
         run: git diff --exit-code
+
+  windows-checkpoint:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      toJSON(inputs.qualify_windows_checkpoint) == 'true' &&
+      github.repository == 'nathanmcnulty/azd-pim' &&
+      github.ref == 'refs/heads/codex/pim-windows-558036d' &&
+      github.actor == 'nathanmcnulty' && github.triggering_actor == 'nathanmcnulty' &&
+      github.run_attempt == '1'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Require the exact owner, experiment branch and first attempt
+        env:
+          WORKFLOW_COMMIT: ${{ github.workflow_sha }}
+          OPT_IN: ${{ toJSON(inputs.qualify_windows_checkpoint) }}
+        run: |
+          # Actions string comparisons ignore case. Check again before checkout.
+          if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:OPT_IN -cne 'true' -or
+              $env:GITHUB_REPOSITORY -cne 'nathanmcnulty/azd-pim' -or $env:GITHUB_REPOSITORY_ID -cne '1351191187' -or
+              $env:GITHUB_REF -cne 'refs/heads/codex/pim-windows-558036d' -or
+              $env:GITHUB_ACTOR -cne 'nathanmcnulty' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'nathanmcnulty' -or
+              $env:GITHUB_ACTOR_ID -cne '6653432' -or $env:GITHUB_REPOSITORY_OWNER_ID -cne '6653432' -or
+              $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:WORKFLOW_COMMIT -cne $env:GITHUB_SHA) { throw 'Unapproved qualification context.' }
+
+      - name: Read supervisor and its parent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+          set-safe-directory: false
+
+      - name: Verify the direct parent and run the isolated fixture
+        run: |
+          $parent = '558036d82caa8d8fea9c41f151df7cdd0e039c47'
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git show -s --format=%P HEAD) -cne $parent) {
+            throw 'Unexpected supervisor ancestry.'
+          }
+          $changed = @(git diff --name-only --no-renames $parent HEAD)
+          if ($LASTEXITCODE -ne 0 -or ($changed -join ',') -cne '.github/scripts/Invoke-WindowsCheckpoint.ps1,.github/workflows/validate.yml') {
+            throw 'Unexpected supervisor files.'
+          }
+          ./.github/scripts/Invoke-WindowsCheckpoint.ps1
+
+      - name: Retain only the checked, sanitized result for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-checkpoint-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pim-checkpoint-evidence.json
+          if-no-files-found: error
+          retention-days: 1
