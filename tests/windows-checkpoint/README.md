@@ -1,6 +1,6 @@
 # Windows checkpoint experiment
 
-This source-only candidate starts at Linux pin `3ceb57d820065713888e6bff78ab3d85fdc615eb`.
+This source-only candidate includes the approved Linux size correction at `3764c84b1a228092f88cc4e4c7b86c2be80feae8`.
 The production loader continues to refuse Windows native adoption. Only the scoped
 Pester fixture defines `AZDPIM_WINDOWS_OFFLINE`. It loads the candidate in memory
 and appends the adapter to a disposable copy of Common. The existing adoption
@@ -40,7 +40,7 @@ and after testing. The success receipt identifies the source tree, file hashes,
 runtime, filesystem, symlink probe, per-case outcomes and evidence hashes.
 It qualifies only this fixture. No success receipt is issued on failure.
 
-The required inventory is 42 named passes in Pester 6.2.0, including 25 native
+The required inventory is 46 named passes in Pester 6.2.0, including 29 native
 cases, 16 portable cases and the existing production Windows refusal. There
 must be zero skips, missing cases, inconclusive cases, failures or unexecuted
 cases. The Linux repository gate continues to require zero skips and discovers
@@ -118,5 +118,16 @@ retain their existing fallback for eligible state. The adapter alone coordinates
 all fixture writers. Qualify all managed writers and the real GUI outer lock
 before any integration decision.
 
-This standalone repair precedes the separate serialized-size correction. Its
-qualification result cannot be used to qualify a later integrated payload.
+## Integrated size boundary
+
+The producer uses the approved inclusive 1,048,576-byte serialized UTF-8
+ceiling before evidence, confirmation or staging. The private Windows fixture
+also refuses oversized managed reads before allocation and writes before
+staging. It has no oversized legacy inspection, marker or recovery route.
+The separate GUI legacy inspection ceiling of 6,295,552 bytes grants no write
+authority here. Ordinary standalone production behavior remains unchanged.
+
+Both Linux and Windows tests calibrate against the actual serializer with
+fixed-width timestamps to exercise exactly 1 MiB and one byte above. Unicode
+expansion must be rejected while the prior bytes are still below the ceiling.
+Only Linux execution has been available locally.

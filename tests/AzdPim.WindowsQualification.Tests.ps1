@@ -7,8 +7,8 @@ Describe 'Windows fixture result accounting with synthetic Pester records' {
     BeforeEach {
         $summary = @{
             Result = 'Passed'
-            TotalCount = 42
-            PassedCount = 42
+            TotalCount = 46
+            PassedCount = 46
             FailedCount = 0
             FailedBlocksCount = 0
             FailedContainersCount = 0
@@ -21,8 +21,8 @@ Describe 'Windows fixture result accounting with synthetic Pester records' {
         }
     }
 
-    It 'accepts the exact 25 native names, 16 portable names and production refusal' {
-        @($summary.Tests.ExpandedPath -like 'Scoped Windows x64 NTFS*').Count | Should -Be 25
+    It 'accepts the exact 29 native names, 16 portable names and production refusal' {
+        @($summary.Tests.ExpandedPath -like 'Scoped Windows x64 NTFS*').Count | Should -Be 29
         @($summary.Tests.ExpandedPath -like 'Windows checkpoint candidate*').Count | Should -Be 16
         @($summary.Tests.ExpandedPath -like 'Unqualified Windows*').Count | Should -Be 1
         Assert-WindowsCheckpointResults $summary
@@ -40,7 +40,7 @@ Describe 'Windows fixture result accounting with synthetic Pester records' {
             'duplicate' { $summary.Tests[-1].ExpandedPath = $summary.Tests[0].ExpandedPath }
             'renamed' { $summary.Tests[-1].ExpandedPath = 'unrelated passing test' }
             'unexecuted' { $summary.Tests[16].Executed = $false }
-            'missing' { $summary.Tests = $summary.Tests[0..40] }
+            'missing' { $summary.Tests = $summary.Tests[0..44] }
             'inconclusive' { $summary.Tests[16].Result = 'Inconclusive' }
         }
         { Assert-WindowsCheckpointResults $summary } | Should -Throw

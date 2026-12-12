@@ -88,6 +88,45 @@ Describe 'Bounded explicit application adoption' {
             return $calls.confirm -eq 1
         }
     }
+    It 'applies the serialized adoption boundary at <_> bytes' -ForEach 1048576,1048577 {
+        $size = $_
+        # Measure the actual serializer with fixed-width timestamps and one
+        # ASCII character. Each additional character contributes exactly one byte.
+        Set-ExistingState
+        $state = Get-Content -LiteralPath $filePath -Raw | ConvertFrom-Json -AsHashtable
+        $state.contexts.padding = 'x'
+        [IO.File]::WriteAllText($filePath, ($state | ConvertTo-Json -Depth 10 -Compress))
+        $request.expectedStateSha256 = Get-StateHash
+        (& $entry $request $reader $confirm).outcome | Should -BeExactly 'ownershipRecorded'
+        $overhead = (Get-Item -LiteralPath $filePath).Length - 1
+        $state.contexts.padding = 'x' * ($size - $overhead)
+        [IO.File]::WriteAllText($filePath, ($state | ConvertTo-Json -Depth 10 -Compress))
+        $request.expectedStateSha256 = Get-StateHash
+        $calls = @{ read = 0; confirm = 0 }
+        if ($size -eq 1MB) {
+            $result = & $entry $request $reader $confirm
+            $result.outcome | Should -BeExactly 'ownershipRecorded'
+            $result.receipt.stateSha256 | Should -BeExactly (Get-StateHash)
+            (Get-Item -LiteralPath $filePath).Length | Should -Be 1MB
+        } else {
+            Assert-Refused
+            $calls.read | Should -Be 0
+            $calls.confirm | Should -Be 0
+        }
+    }
+
+    It 'rejects UTF-8 expansion before evidence, approval or staging' {
+        Set-ExistingState
+        $state = Get-Content -LiteralPath $filePath -Raw | ConvertFrom-Json -AsHashtable
+        $state.contexts.large = 'é' * 180000
+        [IO.File]::WriteAllText($filePath, ($state | ConvertTo-Json -Depth 10 -Compress))
+        (Get-Item -LiteralPath $filePath).Length | Should -BeLessThan 1MB
+        $request.expectedStateSha256 = Get-StateHash
+        Assert-Refused
+        $calls.read | Should -Be 0
+        $calls.confirm | Should -Be 0
+    }
+
     Context 'Standalone writer compatibility' {
         BeforeEach {
             $previousName = $env:AZURE_ENV_NAME
@@ -102,6 +141,15 @@ Describe 'Bounded explicit application adoption' {
             $env:AZURE_ENV_NAME = $previousName
             $env:AZD_PIM_STATE_PATH = $null
             Remove-Module -ModuleInfo $commonModule -Force
+        }
+
+        It 'keeps the native adoption ceiling out of ordinary standalone state' {
+            Set-ExistingState
+            $state = Get-AzdPimState
+            $state.contexts = @{ large = 'a' * 1MB }
+            Save-AzdPimState -State $state
+            (Get-Item -LiteralPath $filePath).Length | Should -BeGreaterThan 1MB
+            (Get-AzdPimState).contexts.large.Length | Should -Be 1MB
         }
 
         It 'blocks ordinary Save while the native root lock is held' {

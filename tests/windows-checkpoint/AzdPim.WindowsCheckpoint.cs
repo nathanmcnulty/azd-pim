@@ -328,9 +328,16 @@ public sealed class WindowsCheckpoint : IDisposable
         catch { file.Dispose(); throw; }
     }
 
+    // This managed fixture has no legacy-inspection or repair authority.
+    static int CheckedSize(long length)
+    {
+        if (length < 0 || length > 1048576) throw new IOException("Managed checkpoint size limit.");
+        return (int)length;
+    }
+
     static byte[] Contents(SafeFileHandle file)
     {
-        byte[] bytes = new byte[checked((int)RandomAccess.GetLength(file))];
+        byte[] bytes = new byte[CheckedSize(RandomAccess.GetLength(file))];
         int offset = 0;
         while (offset < bytes.Length)
         {
@@ -366,6 +373,7 @@ public sealed class WindowsCheckpoint : IDisposable
 
     public void Stage(byte[] data, string digest)
     {
+        CheckedSize(data.LongLength);
         Require(stage == null && !ReplacementAttempted && digest == Digest(data));
         Read();
         var descriptor = new RawSecurityDescriptor($"O:{user.Value}D:P(A;;FA;;;{user.Value})");

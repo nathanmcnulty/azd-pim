@@ -221,6 +221,56 @@ if ($IsWindows) {
             @(Get-ChildItem $folder -Force).Count | Should -Be 1
         }
 
+        It 'checks native serialized bytes before either callback for <_>' -ForEach 'exact','one-over','unicode' {
+            $case = $_
+            New-PrivatePrior
+            $prior = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable
+            $prior.contexts.padding = 'x'
+            [IO.File]::WriteAllText($statePath, ($prior | ConvertTo-Json -Depth 10 -Compress))
+            $decision.expectedStateSha256 = (Get-FileHash $statePath).Hash.ToLowerInvariant()
+            (& $entry $decision $reader $confirm).outcome | Should -BeExactly 'ownershipRecorded'
+            $overhead = (Get-Item -LiteralPath $statePath).Length - 1
+            $prior.contexts.padding = switch ($case) {
+                'exact' { 'x' * (1MB - $overhead) }
+                'one-over' { 'x' * (1MB + 1 - $overhead) }
+                'unicode' { 'é' * 180000 }
+            }
+            [IO.File]::WriteAllText($statePath, ($prior | ConvertTo-Json -Depth 10 -Compress))
+            (Get-Item -LiteralPath $statePath).Length | Should -BeLessThan 1MB
+            $decision.expectedStateSha256 = (Get-FileHash $statePath).Hash.ToLowerInvariant()
+            $calls = @{ reads = 0; decisions = 0 }
+            $result = & $entry $decision $reader $confirm
+            if ($case -eq 'exact') {
+                $result.outcome | Should -BeExactly 'ownershipRecorded'
+                $result.receipt.stateSha256 | Should -BeExactly (Get-FileHash $statePath).Hash.ToLowerInvariant()
+                (Get-Item -LiteralPath $statePath).Length | Should -Be 1MB
+                $calls.decisions | Should -Be 1
+            } else {
+                $result.outcome | Should -BeExactly 'failedBeforeCommit'
+                $result.Keys | Should -Be @('outcome')
+                $calls.reads | Should -Be 0
+                $calls.decisions | Should -Be 0
+                (Get-FileHash $statePath).Hash.ToLowerInvariant() | Should -BeExactly $decision.expectedStateSha256
+            }
+            Assert-PrivateDestination
+            @(Get-ChildItem -LiteralPath $folder -Force).Count | Should -Be 1
+        }
+
+        It 'rejects oversized managed reads and stages before creating a temporary file' {
+            $oversized = [byte[]]::new(1MB + 1)
+            $digest = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($oversized))
+            $tx = [AzdPim.WindowsCheckpoint]::new($project,'dev','absent')
+            try {
+                { $tx.Stage($oversized, $digest) } | Should -Throw '*size limit*'
+                Get-ChildItem $folder -Force | Should -BeNullOrEmpty
+            } finally { $tx.Dispose() }
+            [IO.File]::WriteAllBytes($statePath, $oversized)
+            Set-FixtureProtection $statePath
+            { [AzdPim.WindowsCheckpoint]::new($project,'dev',$digest).Dispose() } | Should -Throw '*size limit*'
+            { [AzdPim.WindowsCheckpoint]::OpenStandalone($project,'dev',$true).Dispose() } | Should -Throw '*size limit*'
+            (Get-FileHash $statePath).Hash.ToLowerInvariant() | Should -BeExactly $digest
+        }
+
         It 'blocks a standalone process during the decision and accepts it only after readback' {
             New-PrivatePrior
             New-Item -ItemType Directory "$project/scripts" | Out-Null

@@ -135,4 +135,4 @@ $receipt = [ordered]@{
     logSha256 = (Get-FileHash -LiteralPath $log).Hash.ToLowerInvariant()
 }
 [IO.File]::WriteAllText((Join-Path $out 'receipt.json'), ($receipt | ConvertTo-Json -Depth 6))
-Write-Host "All 42 offline cases passed. See $out"
+Write-Host "All 46 offline cases passed. See $out"

@@ -14,6 +14,10 @@ function Get-WindowsCheckpointCases {
     $native = @(
         'records exact private bytes with root probe and existing state = $false'
         'records exact private bytes with root probe and existing state = $true'
+        foreach ($case in 'exact','one-over','unicode') {
+            "checks native serialized bytes before either callback for $case"
+        }
+        'rejects oversized managed reads and stages before creating a temporary file'
         'blocks a standalone process during the decision and accepts it only after readback'
         'keeps a protected stage private and cleans up on expiry at the rename boundary'
         'keeps exclusion through confirm and permits repeated protected saves in one transaction'
@@ -33,7 +37,7 @@ function Get-WindowsCheckpointCases {
         'refuses a byte-identical replacement with another identity during recheck'
         'does not replay or clean up after an attempted rename over a read-only destination'
     )
-    if ($native.Count -ne 25 -or $portable.Count -ne 16) { throw 'Invalid qualification inventory.' }
+    if ($native.Count -ne 29 -or $portable.Count -ne 16) { throw 'Invalid qualification inventory.' }
     foreach ($case in $portable) { "Windows checkpoint candidate source and ABI (no native calls).$case" }
     foreach ($case in $native) { "Scoped Windows x64 NTFS transaction with synthetic evidence.$case" }
     'Unqualified Windows private ACL and locking support.refuses even an existing user-controlled environment before invoking either callback'
@@ -45,11 +49,11 @@ function Assert-WindowsCheckpointResults {
     foreach ($case in Get-WindowsCheckpointCases) {
         if (-not $missing.Add($case)) { throw 'Duplicate required test.' }
     }
-    if ($Run.Result -cne 'Passed' -or $Run.TotalCount -ne 42 -or $Run.PassedCount -ne 42 -or
-        $Run.Tests.Count -ne 42 -or $Run.FailedCount -ne 0 -or $Run.FailedBlocksCount -ne 0 -or
+    if ($Run.Result -cne 'Passed' -or $Run.TotalCount -ne 46 -or $Run.PassedCount -ne 46 -or
+        $Run.Tests.Count -ne 46 -or $Run.FailedCount -ne 0 -or $Run.FailedBlocksCount -ne 0 -or
         $Run.FailedContainersCount -ne 0 -or $Run.SkippedCount -ne 0 -or
         $Run.InconclusiveCount -ne 0 -or $Run.NotRunCount -ne 0) {
-        throw 'Qualification requires all 42 passes and zero failed, skipped, inconclusive or unrun cases.'
+        throw 'Qualification requires all 46 passes and zero failed, skipped, inconclusive or unrun cases.'
     }
     foreach ($test in $Run.Tests) {
         if ($test.Result -cne 'Passed' -or $test.Executed -ne $true -or
