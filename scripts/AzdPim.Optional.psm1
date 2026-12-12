@@ -180,19 +180,33 @@ function Assert-AzdPimGuid {
 function Assert-AzdPimExtensionApplication {
     param(
         [Parameter(Mandatory)] [object] $Application,
-        [Parameter(Mandatory)] [string] $DisplayName,
+        [Parameter(Mandatory, ParameterSetName='Deployment')] [string] $DisplayName,
+        [Parameter(Mandatory, ParameterSetName='Adoption')] [switch] $AdoptionProjection,
         [Parameter(Mandatory)] [string] $ObjectId,
         [Parameter(Mandatory)] [string] $ClientId,
         [Parameter(Mandatory)] [string] $IdentifierUri,
-        [switch] $AllowMissingIdentifierUri,
-        [switch] $AllowIncorrectAccessTokenVersion
+        [Parameter(ParameterSetName='Deployment')] [switch] $AllowMissingIdentifierUri,
+        [Parameter(ParameterSetName='Deployment')] [switch] $AllowIncorrectAccessTokenVersion
     )
 
+    # The owned GUI reader projects only these five Graph properties.
+    # Never allow deployment repair tolerances on an explicit adoption.
+    if ($AdoptionProjection) {
+        $version = $Application.api.requestedAccessTokenVersion
+        if ($Application.id -isnot [string] -or -not $ObjectId.Equals($Application.id) -or
+            $Application.appId -isnot [string] -or -not $ClientId.Equals($Application.appId) -or
+            $Application.signInAudience -isnot [string] -or -not 'AzureADMyOrg'.Equals($Application.signInAudience) -or
+            $Application.identifierUris -isnot [array] -or $Application.identifierUris.Count -ne 1 -or
+            $Application.identifierUris[0] -isnot [string] -or -not $IdentifierUri.Equals($Application.identifierUris[0]) -or
+            ($version -isnot [int] -and $version -isnot [long])) {
+            throw 'Invalid application projection.'
+        }
+    }
     Assert-AzdPimGuid -Value $ObjectId -Name 'The state-owned application object ID'
     Assert-AzdPimGuid -Value $ClientId -Name 'The state-owned application appId'
     if ([string]$Application.id -cne $ObjectId) { throw 'The application returned for the state-owned object ID did not match that object ID.' }
     if ([string]$Application.appId -cne $ClientId) { throw 'The state-owned application appId did not match the recorded client ID.' }
-    if ([string]$Application.displayName -cne $DisplayName) { throw 'The state-owned application display name did not match the expected session-revocation application.' }
+    if (-not $AdoptionProjection -and [string]$Application.displayName -cne $DisplayName) { throw 'The state-owned application display name did not match the expected session-revocation application.' }
     if ([string]$Application.signInAudience -cne 'AzureADMyOrg') { throw 'The state-owned application must remain single-tenant (AzureADMyOrg).' }
     $uris = @($Application.identifierUris | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
     if ($AllowMissingIdentifierUri -and $uris.Count -eq 0) { return }
@@ -731,6 +745,8 @@ Export-ModuleMember -Function @(
     'Grant-AzdPimGraphApplicationPermission',
     'Publish-AzdPimPollingFunction',
     'Resolve-AzdPimExtensionApplication',
+    'Assert-AzdPimExtensionApplication',
+    'New-AzdPimWorkflowHostObservation',
     'Assert-AzdPimApprovedApplicationSelection',
     'Assert-AzdPimApprovedWorkflowIdentity',
     'Enable-AzdPimRevocationWorkflowOAuth',

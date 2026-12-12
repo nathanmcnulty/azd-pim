@@ -231,8 +231,32 @@ function Get-AzdPimState {
 }
 
 function Save-AzdPimState {
-    [CmdletBinding()]
-    param([Parameter(Mandatory)] [object] $State)
+    [CmdletBinding(DefaultParameterSetName='Deployment')]
+    param(
+        [Parameter(Mandatory, ParameterSetName='Deployment')] [object] $State,
+        [Parameter(Mandatory, ParameterSetName='Adoption')] [byte[]] $AdoptionBytes,
+        [Parameter(Mandatory, ParameterSetName='Adoption')] [string] $AdoptionPath,
+        [Parameter(Mandatory, ParameterSetName='Adoption')] [scriptblock] $AssertCurrent,
+        [Parameter(ParameterSetName='Adoption')] [switch] $CreateOnly
+    )
+
+    if ($PSCmdlet.ParameterSetName -eq 'Adoption') {
+        # Only the pre-existing, host-locked environment directory is eligible.
+        # A unique sibling avoids following a stale or redirected .tmp file.
+        $temporaryPath = "$AdoptionPath.$([guid]::NewGuid().ToString('N')).tmp"
+        $stream = [IO.File]::Open($temporaryPath, 'CreateNew', 'Write', 'None')
+        try {
+            try {
+                $stream.Write($AdoptionBytes)
+                $stream.Flush($true)
+            } finally { $stream.Dispose() }
+            & $AssertCurrent
+            [IO.File]::Move($temporaryPath, $AdoptionPath, -not $CreateOnly)
+        } finally {
+            if ([IO.File]::Exists($temporaryPath)) { [IO.File]::Delete($temporaryPath) }
+        }
+        return
+    }
 
     $path = Get-AzdPimStatePath
     $directory = Split-Path -Parent $path
