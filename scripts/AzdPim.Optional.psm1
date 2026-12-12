@@ -193,15 +193,50 @@ function Assert-AzdPimExtensionApplication {
     if ([int](Get-AzdPimObjectProperty -Object $Application.api -Name 'requestedAccessTokenVersion') -ne 2 -and -not $AllowIncorrectAccessTokenVersion) { throw 'The state-owned application must require access token version 2.' }
 }
 
+function Assert-AzdPimApprovedApplicationSelection {
+    param(
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Approval,
+        [AllowNull()] [object] $State
+    )
+
+    $objectId = [string]$Approval.objectId
+    $clientId = [string]$Approval.clientId
+    $workflowId = [string]$Approval.workflowResourceId
+    $hostname = [string]$Approval.hostname
+    Assert-AzdPimGuid -Value $objectId -Name 'The approved application object ID'
+    Assert-AzdPimGuid -Value $clientId -Name 'The approved application client ID'
+    if ($hostname -cnotmatch '\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\z' -or
+        $hostname.Length -gt 253 -or
+        $workflowId -notmatch '\A/subscriptions/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/resourceGroups/[a-z0-9_().-]+/providers/Microsoft\.Logic/workflows/[a-z0-9][a-z0-9_-]*\z' -or
+        $workflowId -ine $env:AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID -or
+        $objectId -ine $env:AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID -or
+        ($env:AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID -and $clientId -ine $env:AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID)) {
+        throw 'The selected workflow or application does not match the native approval.'
+    }
+
+    $optional = Get-AzdPimObjectProperty -Object $State -Name 'optionalResources'
+    $revocation = Get-AzdPimObjectProperty -Object $optional -Name 'sessionRevocation'
+    $recorded = Get-AzdPimObjectProperty -Object $revocation -Name 'application'
+    if ($null -ne $recorded -and (
+        [string](Get-AzdPimObjectProperty -Object $recorded -Name 'objectId') -ine $objectId -or
+        [string](Get-AzdPimObjectProperty -Object $recorded -Name 'clientId') -ine $clientId)) {
+        throw 'The state-owned application does not match the native approval.'
+    }
+}
+
 function Resolve-AzdPimExtensionApplication {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $DisplayName,
         [Parameter(Mandatory)] [string] $EndpointHost,
         [Parameter(Mandatory)] [object] $State,
-        [Parameter(Mandatory)] [scriptblock] $PersistState
+        [Parameter(Mandatory)] [scriptblock] $PersistState,
+        [System.Collections.IDictionary] $NativeApplicationApproval
     )
 
+    if ($null -ne $NativeApplicationApproval) {
+        Assert-AzdPimApprovedApplicationSelection -Approval $NativeApplicationApproval -State $State
+    }
     $sessionState = Get-AzdPimSessionRevocationState -State $State
     $recorded = Get-AzdPimObjectProperty -Object $sessionState -Name 'application'
     if ($recorded) {
@@ -223,7 +258,13 @@ function Resolve-AzdPimExtensionApplication {
             Assert-AzdPimGuid -Value $legacyObjectId -Name 'AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID'
             if ($legacyClientId) { Assert-AzdPimGuid -Value $legacyClientId -Name 'AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID' }
             $application = Invoke-AzdPimGraphRequest -Method GET -Uri "$script:GraphV1/applications/${legacyObjectId}?`$select=id,appId,displayName,signInAudience,identifierUris,api"
-            $resolvedClientId = if ($legacyClientId) { $legacyClientId } else { [string]$application.appId }
+            $resolvedClientId = if ($null -ne $NativeApplicationApproval) {
+                [string]$NativeApplicationApproval.clientId
+            } elseif ($legacyClientId) {
+                $legacyClientId
+            } else {
+                [string]$application.appId
+            }
             $identifierUri = "api://$EndpointHost/$resolvedClientId"
             Assert-AzdPimExtensionApplication -Application $application -DisplayName $DisplayName -ObjectId $legacyObjectId -ClientId $resolvedClientId -IdentifierUri $identifierUri
             Set-AzdPimObjectProperty -Object $sessionState -Name 'application' -Value ([ordered]@{
@@ -584,17 +625,29 @@ function Initialize-AzdPimRevocationExtension {
         [Parameter(Mandatory)] [string] $EnvironmentName,
         [Parameter(Mandatory)] [object] $State,
         [Parameter(Mandatory)] [scriptblock] $PersistState,
-        [ref] $WorkflowHostObservation
+        [ref] $WorkflowHostObservation,
+        [System.Collections.IDictionary] $NativeApplicationApproval
     )
 
     if ($null -ne $WorkflowHostObservation) { $WorkflowHostObservation.Value = $null }
+    if ($null -ne $NativeApplicationApproval) {
+        Assert-AzdPimApprovedApplicationSelection -Approval $NativeApplicationApproval -State $State
+        if ([string]$NativeApplicationApproval.workflowResourceId -ine $WorkflowResourceId) {
+            throw 'The selected workflow does not match the native approval.'
+        }
+    }
     $callback = Invoke-AzdPimAzRest -Method POST -Uri "https://management.azure.com$WorkflowResourceId/triggers/manual/listCallbackUrl?api-version=2019-05-01"
     $callbackUri = [uri]$callback.value
+    if ($null -ne $NativeApplicationApproval -and (
+        -not $callbackUri.IsAbsoluteUri -or $callbackUri.Scheme -cne 'https' -or
+        $callbackUri.Host -cne [string]$NativeApplicationApproval.hostname)) {
+        throw 'The workflow hostname does not match the native approval.'
+    }
     $targetUrl = ConvertTo-AzdPimOAuthCallbackUrl -CallbackUri $callbackUri
     $applicationDisplayName = "azd-pim $EnvironmentName - Session Revocation"
     $preApprovalDisplayName = "azd-pim $EnvironmentName - Session Revocation"
     $postApprovalDisplayName = "azd-pim $EnvironmentName - Post-Approval Session Revocation"
-    $application = Resolve-AzdPimExtensionApplication -DisplayName $applicationDisplayName -EndpointHost $callbackUri.Host -State $State -PersistState $PersistState
+    $application = Resolve-AzdPimExtensionApplication -DisplayName $applicationDisplayName -EndpointHost $callbackUri.Host -State $State -PersistState $PersistState -NativeApplicationApproval $NativeApplicationApproval
 
     Enable-AzdPimRevocationWorkflowOAuth -WorkflowResourceId $WorkflowResourceId -TenantId $TenantId -Audience $application.identifierUri -ApplicationClientId $application.clientId
     Grant-AzdPimGraphApplicationPermission -PrincipalId $WorkflowPrincipalId -PermissionValue 'User.RevokeSessions.All' | Out-Null
@@ -626,6 +679,7 @@ Export-ModuleMember -Function @(
     'Grant-AzdPimGraphApplicationPermission',
     'Publish-AzdPimPollingFunction',
     'Resolve-AzdPimExtensionApplication',
+    'Assert-AzdPimApprovedApplicationSelection',
     'Enable-AzdPimRevocationWorkflowOAuth',
     'Set-AzdPimRevocationCustomExtension',
     'New-AzdPimCustomExtensionRuleBody',

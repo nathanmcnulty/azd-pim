@@ -413,3 +413,82 @@ Describe 'optional workflow infrastructure contracts' {
         $optional | Should -Not -Match 'Compress-Archive -Path \(Join-Path \$sourcePath ''\*''\)'
     }
 }
+
+Describe 'native application selection before extension writes' {
+    BeforeEach {
+        $script:savedApprovedSelector = @{}
+        $script:approval = [ordered]@{
+            workflowResourceId = '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-example/providers/Microsoft.Logic/workflows/pim-revoke-example'
+            hostname = 'example.logic.azure.com'
+            objectId = '22222222-2222-4222-8222-222222222222'
+            clientId = '33333333-3333-4333-8333-333333333333'
+        }
+        $selected = @{
+            AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID = $script:approval.workflowResourceId
+            AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID = $script:approval.objectId
+            AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID = $script:approval.clientId
+        }
+        foreach ($key in $selected.Keys) {
+            $script:savedApprovedSelector[$key] = [Environment]::GetEnvironmentVariable($key)
+            [Environment]::SetEnvironmentVariable($key, $selected[$key])
+        }
+        Mock Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional { throw 'A Graph call was not expected.' }
+        Mock Invoke-AzdPimAzRest -ModuleName AzdPim.Optional { throw 'An ARM call was not expected.' }
+    }
+
+    AfterEach {
+        foreach ($key in $script:savedApprovedSelector.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $script:savedApprovedSelector[$key])
+        }
+    }
+
+    It 'rejects a different saved state application before the workflow initializer calls ARM or Graph' {
+        $state = @{ optionalResources = @{ sessionRevocation = @{ application = @{
+            objectId = '44444444-4444-4444-8444-444444444444'
+            clientId = $script:approval.clientId
+        } } } }
+        {
+            Initialize-AzdPimRevocationExtension -WorkflowResourceId $script:approval.workflowResourceId -WorkflowPrincipalId 'principal' -TenantId 'tenant' -EnvironmentName 'dev' -State $state -PersistState { throw 'A checkpoint was not expected.' } -NativeApplicationApproval $script:approval
+        } | Should -Throw '*state-owned application does not match*'
+        Should -Invoke Invoke-AzdPimAzRest -ModuleName AzdPim.Optional -Times 0 -Exactly
+        Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional -Times 0 -Exactly
+    }
+
+    It 'rejects late workflow selector drift before the direct application resolver reads Graph' {
+        $env:AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID = $script:approval.workflowResourceId.Replace('pim-revoke-example', 'foreign-workflow')
+        {
+            Resolve-AzdPimExtensionApplication -DisplayName 'revocation' -EndpointHost 'example.logic.azure.com' -State @{} -PersistState { throw 'A checkpoint was not expected.' } -NativeApplicationApproval $script:approval
+        } | Should -Throw '*selected workflow or application does not match*'
+        Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional -Times 0 -Exactly
+    }
+
+    It 'checks the returned appId against the native approval when the legacy client selector is absent' {
+        Remove-Item Env:AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID
+        Mock Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional {
+            [pscustomobject]@{
+                id = $script:approval.objectId
+                appId = '44444444-4444-4444-8444-444444444444'
+                displayName = 'revocation'
+                signInAudience = 'AzureADMyOrg'
+                identifierUris = @("api://example.logic.azure.com/$($script:approval.clientId)")
+                api = @{ requestedAccessTokenVersion = 2 }
+            }
+        } -ParameterFilter { $Method -eq 'GET' }
+        {
+            Resolve-AzdPimExtensionApplication -DisplayName 'revocation' -EndpointHost 'example.logic.azure.com' -State @{} -PersistState { throw 'A checkpoint was not expected.' } -NativeApplicationApproval $script:approval
+        } | Should -Throw '*appId did not match*'
+        Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional -Times 1 -Exactly -ParameterFilter { $Method -eq 'GET' }
+        Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional -Times 0 -Exactly -ParameterFilter { $Method -ne 'GET' }
+    }
+
+    It 'stops an exact workflow with a changed HTTPS hostname before looking up or writing the application' {
+        Mock Invoke-AzdPimAzRest -ModuleName AzdPim.Optional {
+            @{ value = 'https://other.logic.azure.com/workflows/a/triggers/manual/paths/invoke?api-version=2016-10-01' }
+        } -ParameterFilter { $Method -eq 'POST' -and $Uri -match '/listCallbackUrl\?' }
+        {
+            Initialize-AzdPimRevocationExtension -WorkflowResourceId $script:approval.workflowResourceId -WorkflowPrincipalId 'principal' -TenantId 'tenant' -EnvironmentName 'dev' -State @{} -PersistState { throw 'A checkpoint was not expected.' } -NativeApplicationApproval $script:approval
+        } | Should -Throw '*hostname does not match*'
+        Should -Invoke Invoke-AzdPimAzRest -ModuleName AzdPim.Optional -Times 1 -Exactly
+        Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional -Times 0 -Exactly
+    }
+}

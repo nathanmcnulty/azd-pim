@@ -5,7 +5,17 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $workflowHostObservation = $null
 try {
-    & (Join-Path $PSScriptRoot 'Post-Provision.ps1') -NativeWorkflowHostObservation ([ref] $workflowHostObservation) *> $null
+    $arguments = @{}
+    $approval = [ordered]@{
+        workflowResourceId = $env:AZD_GUI_APPROVED_WORKFLOW_RESOURCE_ID
+        hostname = $env:AZD_GUI_APPROVED_WORKFLOW_HOSTNAME
+        objectId = $env:AZD_GUI_APPROVED_APPLICATION_OBJECT_ID
+        clientId = $env:AZD_GUI_APPROVED_APPLICATION_CLIENT_ID
+    }
+    if (@($approval.Values | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+        $arguments.NativeApplicationApproval = $approval
+    }
+    & (Join-Path $PSScriptRoot 'Post-Provision.ps1') -NativeWorkflowHostObservation ([ref] $workflowHostObservation) @arguments *> $null
     if ($null -ne $workflowHostObservation) {
         [Console]::Out.WriteLine(($workflowHostObservation | ConvertTo-Json -Compress))
     }

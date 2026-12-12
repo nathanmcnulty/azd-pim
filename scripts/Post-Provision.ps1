@@ -1,5 +1,8 @@
 #Requires -Version 7.6
-param([ref] $NativeWorkflowHostObservation)
+param(
+    [ref] $NativeWorkflowHostObservation,
+    [System.Collections.IDictionary] $NativeApplicationApproval
+)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -12,9 +15,17 @@ Import-Module (Join-Path $PSScriptRoot 'AzdPim.Graph.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'AzdPim.Optional.psm1') -Force
 
 Import-AzdEnvironment
+if ($null -ne $NativeApplicationApproval) {
+    $existingState = Get-AzdPimState
+    Assert-AzdPimApprovedApplicationSelection -Approval $NativeApplicationApproval -State $existingState
+}
 Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force
 Import-Module (Join-Path $PSScriptRoot 'AzdPim.Authentication.psm1') -Force
 $configuration = Get-AzdPimConfiguration
+if ($null -ne $NativeApplicationApproval -and
+    ($configuration.Mode -ne 'enforced' -or -not $configuration.EnableSessionRevocation)) {
+    throw 'The native application approval requires an enforced session-revocation deployment.'
+}
 $operator = Get-AzdPimAzureOperatorContext
 Connect-AzdPimConfiguredGraph `
     -TenantId $operator.tenantId `
@@ -22,7 +33,7 @@ Connect-AzdPimConfiguredGraph `
     -Configuration $configuration `
     -AllowInteractive `
     -AllowContextReplacement | Out-Null
-$existingState = Get-AzdPimState
+if ($null -eq $NativeApplicationApproval) { $existingState = Get-AzdPimState }
 $plan = New-AzdPimPlan -Configuration $configuration -State $existingState
 $reportPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'reports/azd-pim-plan.json'
 Write-AzdPimPlanReport -Plan $plan -Path $reportPath
@@ -130,6 +141,9 @@ try {
             throw 'The session-revocation Logic App deployment outputs are missing.'
         }
         $observationArguments = @{}
+        if ($null -ne $NativeApplicationApproval) {
+            $observationArguments.NativeApplicationApproval = $NativeApplicationApproval
+        }
         if ($null -ne $NativeWorkflowHostObservation) {
             $observationArguments.WorkflowHostObservation = [ref] $workflowHostCandidate
         }
