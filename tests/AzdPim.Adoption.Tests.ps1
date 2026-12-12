@@ -31,7 +31,13 @@ BeforeAll {
         Get-ChildItem -LiteralPath $folder -Force -Filter '*.tmp' | Should -BeNullOrEmpty
     }
 }
-AfterAll { $env:AZD_PIM_STATE_PATH = $originalPath }
+AfterAll {
+    $env:AZD_PIM_STATE_PATH = $originalPath
+    # Pester resolves mocks by module name across the entire process.
+    Get-Module AzdPim.Common,AzdPim.Optional -All |
+        Where-Object { $_.ModuleBase -eq $scripts } |
+        Remove-Module -Force
+}
 
 Describe 'Bounded explicit application adoption' {
     BeforeEach {
