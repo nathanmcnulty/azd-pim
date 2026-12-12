@@ -17,6 +17,9 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      AZURE_BICEP_USE_BINARY_FROM_PATH: "false"
+      BICEP_VERSION: "0.46.1"
     defaults:
       run:
         shell: pwsh
@@ -61,7 +64,16 @@ jobs:
         run: npm ci
 
       - name: Install Bicep
-        run: az bicep install --version v0.46.1
+        run: |
+          az bicep install --version "v${env:BICEP_VERSION}"
+          if ($LASTEXITCODE -ne 0) { throw 'Bicep installation failed.' }
+          $installed = ((az bicep version) -join [Environment]::NewLine).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Bicep version query failed.' }
+          $expected = 'Bicep CLI version {0} (' -f $env:BICEP_VERSION
+          if (-not $installed.StartsWith($expected, [StringComparison]::Ordinal)) {
+            throw "Expected Bicep $env:BICEP_VERSION, got: $installed"
+          }
+          $installed
 
       - name: Run repository validation
         run: ./scripts/Test-Repository.ps1 -PesterVersion 6.2.0
