@@ -66,7 +66,8 @@ function Grant-AzdPimGraphApplicationPermission {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $PrincipalId,
-        [Parameter(Mandatory)] [string] $PermissionValue
+        [Parameter(Mandatory)] [string] $PermissionValue,
+        [System.Collections.IDictionary] $NativeApplicationApproval
     )
 
     $graph = Get-AzdPimMicrosoftGraphServicePrincipal
@@ -80,6 +81,12 @@ function Grant-AzdPimGraphApplicationPermission {
         return $existing
     }
 
+    if ($null -ne $NativeApplicationApproval) {
+        # OAuth configuration PUTs the workflow identity. Re-read it after
+        # that update and the assignment lookup, immediately before granting.
+        Assert-AzdPimApprovedWorkflowIdentity -Approval $NativeApplicationApproval -PrincipalId $PrincipalId
+        Assert-AzdPimApprovedGraphContext -Approval $NativeApplicationApproval
+    }
     $assignment = Invoke-AzdPimGraphRequest -Method POST -Uri "$script:GraphV1/servicePrincipals/$PrincipalId/appRoleAssignments" -Body @{
         principalId = $PrincipalId
         resourceId = $graph.id
@@ -193,11 +200,46 @@ function Assert-AzdPimExtensionApplication {
     if ([int](Get-AzdPimObjectProperty -Object $Application.api -Name 'requestedAccessTokenVersion') -ne 2 -and -not $AllowIncorrectAccessTokenVersion) { throw 'The state-owned application must require access token version 2.' }
 }
 
+function Assert-AzdPimApprovedWorkflowIdentity {
+    param(
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Approval,
+        [string] $PrincipalId = $Approval.workflowPrincipalId,
+        [object] $Workflow
+    )
+
+    Get-AzdPimAzureOperatorContext -NativeApproval $Approval | Out-Null
+    if (-not $PSBoundParameters.ContainsKey('Workflow')) {
+        $Workflow = Invoke-AzdPimAzRest -Method GET -Uri "https://management.azure.com$($Approval.workflowResourceId)?api-version=2019-05-01"
+    }
+    if ($Workflow.id -isnot [string] -or $Workflow.identity.principalId -isnot [string] -or
+        -not [string]::Equals($Workflow.id, $Approval.workflowResourceId, [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals($Workflow.identity.principalId, $Approval.workflowPrincipalId, [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals($PrincipalId, $Approval.workflowPrincipalId, [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals($env:AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID, $Approval.workflowPrincipalId, [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals($env:AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID, $Approval.workflowResourceId, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The workflow identity does not match the native approval.'
+    }
+}
+
 function Assert-AzdPimApprovedApplicationSelection {
     param(
         [Parameter(Mandatory)] [System.Collections.IDictionary] $Approval,
         [AllowNull()] [object] $State
     )
+
+    foreach ($id in @($Approval.tenantId, $Approval.subscriptionId, $Approval.workflowPrincipalId)) {
+        $parsed = [guid]::Empty
+        if (-not [guid]::TryParseExact($id, 'D', [ref]$parsed) -or $parsed -eq [guid]::Empty -or $parsed.Guid -ine $id) {
+            throw 'Invalid native approval ID.'
+        }
+    }
+    if ($Approval.operatorAccount -notmatch '\A[^@\s\p{Cc}]+@[^@\s\p{Cc}]+\z' -or
+        -not [string]::Equals($env:AZURE_TENANT_ID, $Approval.tenantId, [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals($env:AZURE_SUBSCRIPTION_ID, $Approval.subscriptionId, [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals($env:AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID, $Approval.workflowPrincipalId, [StringComparison]::OrdinalIgnoreCase) -or
+        -not $Approval.workflowResourceId.StartsWith("/subscriptions/$($Approval.subscriptionId)/", [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The selected tenant, subscription or workflow principal does not match the native approval.'
+    }
 
     $objectId = [string]$Approval.objectId
     $clientId = [string]$Approval.clientId
@@ -208,7 +250,7 @@ function Assert-AzdPimApprovedApplicationSelection {
     if ($hostname -cnotmatch '\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\z' -or
         $hostname.Length -gt 253 -or
         $workflowId -notmatch '\A/subscriptions/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/resourceGroups/[a-z0-9_().-]+/providers/Microsoft\.Logic/workflows/[a-z0-9][a-z0-9_-]*\z' -or
-        $workflowId -ine $env:AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID -or
+        -not [string]::Equals($workflowId, $env:AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID, [StringComparison]::OrdinalIgnoreCase) -or
         $objectId -ine $env:AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID -or
         ($env:AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID -and $clientId -ine $env:AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID)) {
         throw 'The selected workflow or application does not match the native approval.'
@@ -335,11 +377,16 @@ function Enable-AzdPimRevocationWorkflowOAuth {
         [Parameter(Mandatory)] [string] $WorkflowResourceId,
         [Parameter(Mandatory)] [string] $TenantId,
         [Parameter(Mandatory)] [string] $Audience,
-        [Parameter(Mandatory)] [string] $ApplicationClientId
+        [Parameter(Mandatory)] [string] $ApplicationClientId,
+        [System.Collections.IDictionary] $NativeApplicationApproval
     )
 
     $uri = "https://management.azure.com$WorkflowResourceId`?api-version=2019-05-01"
     $workflow = Invoke-AzdPimAzRest -Method GET -Uri $uri
+    if ($null -ne $NativeApplicationApproval) {
+        Assert-AzdPimApprovedWorkflowIdentity -Approval $NativeApplicationApproval -Workflow $workflow
+        Assert-AzdPimApprovedGraphContext -Approval $NativeApplicationApproval
+    }
     $definition = $workflow.properties.definition
     $manualTrigger = if ($definition.triggers -is [System.Collections.IDictionary]) {
         $definition.triggers['manual']
@@ -632,7 +679,9 @@ function Initialize-AzdPimRevocationExtension {
     if ($null -ne $WorkflowHostObservation) { $WorkflowHostObservation.Value = $null }
     if ($null -ne $NativeApplicationApproval) {
         Assert-AzdPimApprovedApplicationSelection -Approval $NativeApplicationApproval -State $State
-        if ([string]$NativeApplicationApproval.workflowResourceId -ine $WorkflowResourceId) {
+        if ([string]$NativeApplicationApproval.workflowResourceId -ine $WorkflowResourceId -or
+            -not [string]::Equals($NativeApplicationApproval.workflowPrincipalId, $WorkflowPrincipalId, [StringComparison]::OrdinalIgnoreCase) -or
+            -not [string]::Equals($NativeApplicationApproval.tenantId, $TenantId, [StringComparison]::OrdinalIgnoreCase)) {
             throw 'The selected workflow does not match the native approval.'
         }
     }
@@ -643,14 +692,17 @@ function Initialize-AzdPimRevocationExtension {
         $callbackUri.Host -cne [string]$NativeApplicationApproval.hostname)) {
         throw 'The workflow hostname does not match the native approval.'
     }
+    if ($null -ne $NativeApplicationApproval) {
+        Assert-AzdPimApprovedGraphContext -Approval $NativeApplicationApproval
+    }
     $targetUrl = ConvertTo-AzdPimOAuthCallbackUrl -CallbackUri $callbackUri
     $applicationDisplayName = "azd-pim $EnvironmentName - Session Revocation"
     $preApprovalDisplayName = "azd-pim $EnvironmentName - Session Revocation"
     $postApprovalDisplayName = "azd-pim $EnvironmentName - Post-Approval Session Revocation"
     $application = Resolve-AzdPimExtensionApplication -DisplayName $applicationDisplayName -EndpointHost $callbackUri.Host -State $State -PersistState $PersistState -NativeApplicationApproval $NativeApplicationApproval
 
-    Enable-AzdPimRevocationWorkflowOAuth -WorkflowResourceId $WorkflowResourceId -TenantId $TenantId -Audience $application.identifierUri -ApplicationClientId $application.clientId
-    Grant-AzdPimGraphApplicationPermission -PrincipalId $WorkflowPrincipalId -PermissionValue 'User.RevokeSessions.All' | Out-Null
+    Enable-AzdPimRevocationWorkflowOAuth -WorkflowResourceId $WorkflowResourceId -TenantId $TenantId -Audience $application.identifierUri -ApplicationClientId $application.clientId -NativeApplicationApproval $NativeApplicationApproval
+    Grant-AzdPimGraphApplicationPermission -PrincipalId $WorkflowPrincipalId -PermissionValue 'User.RevokeSessions.All' -NativeApplicationApproval $NativeApplicationApproval | Out-Null
     $preApprovalExtensionId = Set-AzdPimRevocationCustomExtension -DisplayName $preApprovalDisplayName -TargetUrl $targetUrl -ResourceId $application.identifierUri -Type preApproval -State $State -PersistState $PersistState
     $postApprovalExtensionId = Set-AzdPimRevocationCustomExtension -DisplayName $postApprovalDisplayName -TargetUrl $targetUrl -ResourceId $application.identifierUri -Type postApproval -State $State -PersistState $PersistState
 
@@ -680,6 +732,7 @@ Export-ModuleMember -Function @(
     'Publish-AzdPimPollingFunction',
     'Resolve-AzdPimExtensionApplication',
     'Assert-AzdPimApprovedApplicationSelection',
+    'Assert-AzdPimApprovedWorkflowIdentity',
     'Enable-AzdPimRevocationWorkflowOAuth',
     'Set-AzdPimRevocationCustomExtension',
     'New-AzdPimCustomExtensionRuleBody',

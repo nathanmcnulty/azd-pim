@@ -418,12 +418,19 @@ Describe 'native application selection before extension writes' {
     BeforeEach {
         $script:savedApprovedSelector = @{}
         $script:approval = [ordered]@{
+            tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+            subscriptionId = '11111111-1111-4111-8111-111111111111'
+            operatorAccount = 'operator@example.invalid'
+            workflowPrincipalId = '55555555-5555-4555-8555-555555555555'
             workflowResourceId = '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-example/providers/Microsoft.Logic/workflows/pim-revoke-example'
             hostname = 'example.logic.azure.com'
             objectId = '22222222-2222-4222-8222-222222222222'
             clientId = '33333333-3333-4333-8333-333333333333'
         }
         $selected = @{
+            AZURE_TENANT_ID = $script:approval.tenantId
+            AZURE_SUBSCRIPTION_ID = $script:approval.subscriptionId
+            AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID = $script:approval.workflowPrincipalId
             AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID = $script:approval.workflowResourceId
             AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID = $script:approval.objectId
             AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID = $script:approval.clientId
@@ -448,7 +455,7 @@ Describe 'native application selection before extension writes' {
             clientId = $script:approval.clientId
         } } } }
         {
-            Initialize-AzdPimRevocationExtension -WorkflowResourceId $script:approval.workflowResourceId -WorkflowPrincipalId 'principal' -TenantId 'tenant' -EnvironmentName 'dev' -State $state -PersistState { throw 'A checkpoint was not expected.' } -NativeApplicationApproval $script:approval
+            Initialize-AzdPimRevocationExtension -WorkflowResourceId $script:approval.workflowResourceId -WorkflowPrincipalId $script:approval.workflowPrincipalId -TenantId $script:approval.tenantId -EnvironmentName 'dev' -State $state -PersistState { throw 'A checkpoint was not expected.' } -NativeApplicationApproval $script:approval
         } | Should -Throw '*state-owned application does not match*'
         Should -Invoke Invoke-AzdPimAzRest -ModuleName AzdPim.Optional -Times 0 -Exactly
         Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional -Times 0 -Exactly
@@ -486,7 +493,7 @@ Describe 'native application selection before extension writes' {
             @{ value = 'https://other.logic.azure.com/workflows/a/triggers/manual/paths/invoke?api-version=2016-10-01' }
         } -ParameterFilter { $Method -eq 'POST' -and $Uri -match '/listCallbackUrl\?' }
         {
-            Initialize-AzdPimRevocationExtension -WorkflowResourceId $script:approval.workflowResourceId -WorkflowPrincipalId 'principal' -TenantId 'tenant' -EnvironmentName 'dev' -State @{} -PersistState { throw 'A checkpoint was not expected.' } -NativeApplicationApproval $script:approval
+            Initialize-AzdPimRevocationExtension -WorkflowResourceId $script:approval.workflowResourceId -WorkflowPrincipalId $script:approval.workflowPrincipalId -TenantId $script:approval.tenantId -EnvironmentName 'dev' -State @{} -PersistState { throw 'A checkpoint was not expected.' } -NativeApplicationApproval $script:approval
         } | Should -Throw '*hostname does not match*'
         Should -Invoke Invoke-AzdPimAzRest -ModuleName AzdPim.Optional -Times 1 -Exactly
         Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional -Times 0 -Exactly

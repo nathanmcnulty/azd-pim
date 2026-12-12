@@ -11,30 +11,41 @@ $workflowHostCandidate = $null
 if ($null -ne $NativeWorkflowHostObservation) { $NativeWorkflowHostObservation.Value = $null }
 
 Import-Module (Join-Path $PSScriptRoot 'AzdPim.Common.psm1') -Force
-Import-Module (Join-Path $PSScriptRoot 'AzdPim.Graph.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'AzdPim.Graph.psm1') -Force -ArgumentList $NativeApplicationApproval
 Import-Module (Join-Path $PSScriptRoot 'AzdPim.Optional.psm1') -Force
 
 Import-AzdEnvironment
 if ($null -ne $NativeApplicationApproval) {
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to import the selected azd environment.' }
     $existingState = Get-AzdPimState
     Assert-AzdPimApprovedApplicationSelection -Approval $NativeApplicationApproval -State $existingState
 }
 Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force
 Import-Module (Join-Path $PSScriptRoot 'AzdPim.Authentication.psm1') -Force
 $configuration = Get-AzdPimConfiguration
-if ($null -ne $NativeApplicationApproval -and
-    ($configuration.Mode -ne 'enforced' -or -not $configuration.EnableSessionRevocation)) {
-    throw 'The native application approval requires an enforced session-revocation deployment.'
+if ($null -ne $NativeApplicationApproval) {
+    if ($configuration.Mode -ne 'enforced' -or -not $configuration.EnableSessionRevocation -or
+        $configuration.NotificationMode -eq 'polling') {
+        throw 'Native approval requires enforced session revocation without polling.'
+    }
+    Get-AzdPimAzureOperatorContext -NativeApproval $NativeApplicationApproval | Out-Null
+    Connect-AzdPimConfiguredGraph -TenantId $NativeApplicationApproval.tenantId `
+        -ExpectedAccount $NativeApplicationApproval.operatorAccount -Configuration $configuration | Out-Null
+    Assert-AzdPimApprovedGraphContext -Approval $NativeApplicationApproval
+    Assert-AzdPimApprovedWorkflowIdentity -Approval $NativeApplicationApproval
+} else {
+    $operator = Get-AzdPimAzureOperatorContext
+    Connect-AzdPimConfiguredGraph -TenantId $operator.tenantId -ExpectedAccount $operator.account `
+        -Configuration $configuration -AllowInteractive -AllowContextReplacement | Out-Null
+    $existingState = Get-AzdPimState
 }
-$operator = Get-AzdPimAzureOperatorContext
-Connect-AzdPimConfiguredGraph `
-    -TenantId $operator.tenantId `
-    -ExpectedAccount $operator.account `
-    -Configuration $configuration `
-    -AllowInteractive `
-    -AllowContextReplacement | Out-Null
-if ($null -eq $NativeApplicationApproval) { $existingState = Get-AzdPimState }
 $plan = New-AzdPimPlan -Configuration $configuration -State $existingState
+if ($null -ne $NativeApplicationApproval) {
+    if ([string]$plan.tenantId -ine $NativeApplicationApproval.tenantId) { throw 'Unexpected plan tenant.' }
+    Assert-AzdPimApprovedApplicationSelection -Approval $NativeApplicationApproval -State $existingState
+    Get-AzdPimAzureOperatorContext -NativeApproval $NativeApplicationApproval | Out-Null
+    Assert-AzdPimApprovedGraphContext -Approval $NativeApplicationApproval
+}
 $reportPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'reports/azd-pim-plan.json'
 Write-AzdPimPlanReport -Plan $plan -Path $reportPath
 
@@ -108,6 +119,9 @@ if ($configuration.Mode -eq 'plan') {
 
 $optionalResults = [ordered]@{}
 $state = $existingState
+if ($null -ne $NativeApplicationApproval) {
+    Assert-AzdPimApprovedGraphContext -Approval $NativeApplicationApproval
+}
 try {
     $state = Invoke-AzdPimApply -Plan $plan -ExistingState $existingState -Confirm:$false -StateChanged {
         param($checkpoint)

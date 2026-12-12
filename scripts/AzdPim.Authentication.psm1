@@ -66,7 +66,7 @@ function Connect-AzdPimGraph {
 
 function Get-AzdPimAzureOperatorContext {
     [CmdletBinding()]
-    param()
+    param([System.Collections.IDictionary] $NativeApproval)
 
     if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
         throw 'Azure CLI (az) was not found on PATH.'
@@ -94,9 +94,28 @@ function Get-AzdPimAzureOperatorContext {
         throw 'The selected Azure CLI account does not expose a valid tenant ID.'
     }
 
+    if ($null -ne $NativeApproval -and (
+        $tenantId.Guid -ine $NativeApproval.tenantId -or
+        -not [string]::Equals([string]$context.id, $NativeApproval.subscriptionId, [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals($account, $NativeApproval.operatorAccount, [StringComparison]::OrdinalIgnoreCase))) {
+        throw 'The default Azure CLI subscription, tenant or operator does not match the native approval.'
+    }
+
     return [pscustomobject] [ordered]@{
         tenantId = $tenantId
         account = $account
+    }
+}
+
+function Assert-AzdPimApprovedGraphContext {
+    param([Parameter(Mandatory)] [System.Collections.IDictionary] $Approval)
+
+    $context = Get-MgContext
+    if ($null -eq $context -or $context.AuthType -ine 'Delegated' -or
+        $context.ContextScope -ine 'CurrentUser' -or $context.Environment -ine 'Global' -or
+        -not [string]::Equals([string]$context.TenantId, $Approval.tenantId, [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals([string]$context.Account, $Approval.operatorAccount, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The Microsoft Graph session does not match the native approval.'
     }
 }
 
@@ -127,6 +146,7 @@ function Connect-AzdPimConfiguredGraph {
 Export-ModuleMember -Function @(
     'Get-AzdPimGraphPermissionScope',
     'Get-AzdPimAzureOperatorContext',
+    'Assert-AzdPimApprovedGraphContext',
     'Connect-AzdPimGraph',
     'Connect-AzdPimConfiguredGraph'
 )

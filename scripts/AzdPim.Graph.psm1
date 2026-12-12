@@ -1,4 +1,5 @@
 #Requires -Version 7.6
+param([System.Collections.IDictionary] $NativeApproval)
 Set-StrictMode -Version Latest
 
 $script:GraphBaseV1 = 'https://graph.microsoft.com/v1.0'
@@ -121,6 +122,10 @@ function Invoke-AzdPimGraphRequest {
             }
             if ($PSBoundParameters.ContainsKey('Body') -and $null -ne $Body) {
                 $mgParameters.Body = $Body
+            }
+            # Check the actual SDK session again on every attempt, including retries.
+            if ($null -ne $script:NativeApproval) {
+                Assert-AzdPimApprovedGraphContext -Approval $script:NativeApproval
             }
             return Invoke-MgGraphRequest @mgParameters
         } catch {
