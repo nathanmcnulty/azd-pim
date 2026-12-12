@@ -2,7 +2,7 @@
 BeforeAll {
     $scripts = Join-Path $TestDrive 'scripts'
     New-Item -ItemType Directory $scripts | Out-Null
-    foreach ($file in 'Adopt-Application.Native.ps1','AzdPim.Common.psm1','AzdPim.Optional.psm1') {
+    foreach ($file in 'Adopt-Application.Native.ps1','AzdPim.Common.psm1','AzdPim.Optional.psm1','AzdPim.Checkpoint.cs') {
         Copy-Item "$PSScriptRoot/../scripts/$file" $scripts
     }
     $entry = Join-Path $scripts 'Adopt-Application.Native.ps1'
@@ -21,12 +21,14 @@ BeforeAll {
             optionalResources = @{ sessionRevocation = @{ customExtensions = @{ preApproval = @{ id = 'kept' } } } }
         }
         $existing | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $filePath
+        [IO.File]::SetUnixFileMode($filePath, 0x180)
         $request.expectedStateSha256 = Get-StateHash
     }
-    function Assert-Refused {
+    function Assert-Refused([string] $Outcome = 'failedBeforeCommit') {
         $before = Get-StateHash
-        { & $entry -Decision $request -ReadEvidence $reader -Recheck $confirm } |
-            Should -Throw 'Application ownership could not be confirmed.'
+        $response = & $entry -Decision $request -ReadEvidence $reader -Recheck $confirm
+        $response.Keys | Should -Be @('outcome')
+        $response.outcome | Should -BeExactly $Outcome
         Get-StateHash | Should -BeExactly $before
         Get-ChildItem -LiteralPath $folder -Force -Filter '*.tmp' | Should -BeNullOrEmpty
     }
@@ -39,11 +41,14 @@ AfterAll {
         Remove-Module -Force
 }
 
-Describe 'Bounded explicit application adoption' {
+Describe 'Bounded explicit application adoption' -Skip:(-not $IsLinux) {
     BeforeEach {
         $environment = 'fixture-' + [guid]::NewGuid().ToString('N')
-        $folder = Join-Path $TestDrive ".azure/$environment"
+        $project = Join-Path $TestDrive 'project'
+        $folder = Join-Path $project ".azure/$environment"
         New-Item -ItemType Directory $folder -Force | Out-Null
+        [IO.File]::SetUnixFileMode("$project/.azure", 0x1c0)
+        [IO.File]::SetUnixFileMode($folder, 0x1c0)
         $filePath = Join-Path $folder 'azd-pim-state.json'
         $request = [ordered]@{
             tenantId = '11111111-1111-4111-8111-111111111111'
@@ -55,6 +60,7 @@ Describe 'Bounded explicit application adoption' {
             objectId = '44444444-4444-4444-8444-444444444444'
             clientId = '55555555-5555-4555-8555-555555555555'
             environment = $environment
+            projectRoot = $project
             expiresAt = [DateTime]::UtcNow.AddMinutes(2).ToString('o')
             approved = $true
             expectedStateSha256 = 'absent'
@@ -86,6 +92,9 @@ Describe 'Bounded explicit application adoption' {
         $result = & $entry -Decision $request -ReadEvidence $reader -Recheck $confirm
         $calls.read | Should -Be 1
         $calls.confirm | Should -Be 1
+        $result.outcome | Should -BeExactly 'ownershipRecorded'
+        $result = $result.receipt
+        [int][IO.File]::GetUnixFileMode($filePath) | Should -Be 0x180
         $result.Keys | Should -Be @('applicationObjectId','applicationClientId','ownershipSource','stateSha256')
         $result.stateSha256 | Should -BeExactly (Get-StateHash)
         $result.applicationObjectId | Should -BeExactly $request.objectId
@@ -125,7 +134,9 @@ Describe 'Bounded explicit application adoption' {
             digest { $request.expectedStateSha256 = 'A' * 64 }
             uuid { $request.clientId = $other.ToUpperInvariant() }
         }
-        try { Assert-Refused } finally { $env:AZD_PIM_STATE_PATH = $null }
+        try {
+            if ($request.approved -is [bool] -and -not $request.approved) { Assert-Refused 'declined' } else { Assert-Refused }
+        } finally { $env:AZD_PIM_STATE_PATH = $null }
         $calls.read | Should -Be 0
         $calls.confirm | Should -Be 0
     }
@@ -178,7 +189,7 @@ Describe 'Bounded explicit application adoption' {
                 multiple { $true; $true }
             }
         }
-        Assert-Refused
+        if ($response -eq 'refused') { Assert-Refused 'declined' } else { Assert-Refused }
         $calls.confirm | Should -Be 1
     }
 
@@ -192,34 +203,134 @@ Describe 'Bounded explicit application adoption' {
     It 'never creates an environment directory' {
         $request.environment = 'missing'
         Assert-Refused
-        Test-Path "$TestDrive/.azure/missing" | Should -BeFalse
+        Test-Path "$project/.azure/missing" | Should -BeFalse
     }
 
     It 'rejects changes to the expected bytes during the read before requesting a decision' {
         Set-ExistingState
         $reader = { Set-Content $filePath 'other writer'; $fixture }
-        { & $entry $request $reader $confirm } | Should -Throw
+        (& $entry $request $reader $confirm).outcome | Should -BeExactly 'failedBeforeCommit'
         $calls.confirm | Should -Be 0
         Get-Content $filePath | Should -BeExactly 'other writer'
     }
 
-    It 'withholds a receipt when the committed bytes differ from the intended record' {
+    It 'rejects <_> before consulting evidence' -ForEach 'alias','unsafe-parent','unsafe-folder','public-file','linked-state' {
+        switch ($_) {
+            alias { $request.projectRoot += '/.' }
+            unsafe-parent { [IO.File]::SetUnixFileMode("$project/.azure", 0x1ff) }
+            unsafe-folder { [IO.File]::SetUnixFileMode($folder, 0x1ff) }
+            public-file { Set-ExistingState; [IO.File]::SetUnixFileMode($filePath, 0x1a4) }
+            linked-state {
+                Set-ExistingState
+                Move-Item $filePath "$folder/foreign"
+                [IO.File]::CreateSymbolicLink($filePath, "$folder/foreign") | Out-Null
+            }
+        }
+        Assert-Refused
+        $calls.read | Should -Be 0
+    }
+
+    It 'rejects another process holding the project lock without consuming confirmation' {
+        $ready = "$TestDrive/locked"
+        $start = [Diagnostics.ProcessStartInfo]::new('/usr/bin/flock')
+        foreach ($arg in @('-n', $project, '/bin/sh', '-c', 'touch "$1"; read line', 'lock', $ready)) {
+            $start.ArgumentList.Add($arg)
+        }
+        $start.RedirectStandardInput = $true
+        $child = [Diagnostics.Process]::Start($start)
+        try {
+            for ($i = 0; $i -lt 100 -and -not (Test-Path $ready); $i++) { Start-Sleep -Milliseconds 20 }
+            Test-Path $ready | Should -BeTrue
+            Assert-Refused
+            $calls.confirm | Should -Be 0
+        } finally {
+            $child.StandardInput.Close()
+            $null = $child.WaitForExit(3000)
+            $child.Dispose()
+        }
+    }
+
+    It 'holds the root lock through <_> and detects corruption without replay' -ForEach 'staging','replacement' {
         $common = Join-Path $scripts 'AzdPim.Common.psm1'
         $source = [IO.File]::ReadAllText($common)
+        $confirm = {
+            $calls.confirm++
+            & /usr/bin/flock -n $project /bin/true
+            $calls.atConfirmation = $LASTEXITCODE
+            $true
+        }
+        $fault = @'
+        & /usr/bin/flock -n $global:fixtureProject /bin/true
+        $global:lockResult = $LASTEXITCODE
+        $target = (Get-ChildItem -Force -LiteralPath $global:fixtureFolder -File | Select-Object -First 1).FullName
+        $global:observedMode = [int][IO.File]::GetUnixFileMode($target)
+        [IO.File]::WriteAllBytes($target, [byte[]]@(1))
+'@
+        $global:fixtureProject = $project
+        $global:fixtureFolder = $folder
+        $step = if ($_ -eq 'staging') { '$Transaction.Replace($ExpiresAt)' } else { '$Transaction.Confirm()' }
         try {
-            # Simulate a corrupted checkpoint reaching the destination.
-            $fault = $source.Replace('$stream.Write($AdoptionBytes)', '$stream.WriteByte(1)')
-            [IO.File]::WriteAllText($common, $fault)
-            $output = [Collections.Generic.List[object]]::new()
-            { & $entry $request $reader $confirm | ForEach-Object { $output.Add($_) } } | Should -Throw
-            $output.Count | Should -Be 0
-            [IO.File]::ReadAllBytes($filePath).Length | Should -Be 1
-        } finally { [IO.File]::WriteAllText($common, $source) }
+            [IO.File]::WriteAllText($common, $source.Replace($step, $fault + [Environment]::NewLine + $step))
+            $response = & $entry $request $reader $confirm
+            $response.Keys | Should -Be @('outcome')
+            if ($_ -eq 'staging') {
+                $response.outcome | Should -BeExactly 'failedBeforeCommit'
+                Get-ChildItem -Force $folder | Should -BeNullOrEmpty
+            } else {
+                $response.outcome | Should -BeExactly 'commitUncertain'
+                [IO.File]::ReadAllBytes($filePath).Length | Should -Be 1
+            }
+            $calls.confirm | Should -Be 1
+            $calls.atConfirmation | Should -Be 1
+            $global:lockResult | Should -Be 1
+            $global:observedMode | Should -Be 0x180
+            & /usr/bin/flock -n $project /bin/true
+            $LASTEXITCODE | Should -Be 0
+        } finally {
+            [IO.File]::WriteAllText($common, $source)
+            Remove-Variable -Scope Global -Name fixtureProject,fixtureFolder,lockResult,observedMode -ErrorAction SilentlyContinue
+        }
     }
 
     It 'does not overwrite a checkpoint that appeared during recheck' {
         $confirm = { Set-Content $filePath 'other writer'; $true }
-        { & $entry $request $reader $confirm } | Should -Throw
+        (& $entry $request $reader $confirm).outcome | Should -BeExactly 'failedBeforeCommit'
         Get-Content $filePath | Should -BeExactly 'other writer'
+    }
+}
+
+if ($IsWindows) {
+    Describe 'Unqualified Windows private ACL and locking support' {
+        It 'refuses even an existing user-controlled environment before invoking either callback' {
+            $project = Join-Path $TestDrive 'windows-project'
+            $folder = Join-Path $project '.azure/fixture'
+            New-Item -ItemType Directory $folder -Force | Out-Null
+            $before = (Get-Acl -LiteralPath $folder).Sddl
+            $decision = @{
+                projectRoot = $project
+                environment = 'fixture'
+                tenantId = '11111111-1111-4111-8111-111111111111'
+                subscriptionId = '22222222-2222-4222-8222-222222222222'
+                operatorAccount = 'operator@example.invalid'
+                workflowResourceId = '/subscriptions/22222222-2222-4222-8222-222222222222/resourcegroups/rg/providers/microsoft.logic/workflows/pim-example'
+                hostname = 'example.logic.azure.com'
+                workflowPrincipalId = '33333333-3333-4333-8333-333333333333'
+                objectId = '44444444-4444-4444-8444-444444444444'
+                clientId = '55555555-5555-4555-8555-555555555555'
+                expiresAt = [DateTime]::UtcNow.AddMinutes(2).ToString('o')
+                approved = $true
+                expectedStateSha256 = 'absent'
+            }
+            $calls = @{ count = 0 }
+            $callback = { $calls.count++; throw 'Unexpected callback.' }
+            $response = & $entry -Decision $decision -ReadEvidence $callback -Recheck $callback
+            $response.Keys | Should -Be @('outcome')
+            $response.outcome | Should -BeExactly 'failedBeforeCommit'
+            $calls.count | Should -Be 0
+            Get-ChildItem -LiteralPath $folder -Force | Should -BeNullOrEmpty
+            (Get-Acl -LiteralPath $folder).Sddl | Should -BeExactly $before
+            Import-Module "$scripts/AzdPim.Common.psm1" -Force
+            { Open-AzdPimCheckpoint -Approval $decision } | Should -Throw '*Unsupported or untrusted*'
+        }
     }
 }

@@ -427,6 +427,13 @@ Describe 'native application selection before extension writes' {
             objectId = '22222222-2222-4222-8222-222222222222'
             clientId = '33333333-3333-4333-8333-333333333333'
         }
+        $script:adopted = @{ optionalResources = @{ sessionRevocation = @{ application = @{
+            objectId = $script:approval.objectId
+            clientId = $script:approval.clientId
+            identifierUri = "api://example.logic.azure.com/$($script:approval.clientId)"
+            ownershipSource = 'explicitAdoption'
+            configurationState = 'configured'
+        } } } }
         $selected = @{
             AZURE_TENANT_ID = $script:approval.tenantId
             AZURE_SUBSCRIPTION_ID = $script:approval.subscriptionId
@@ -469,6 +476,13 @@ Describe 'native application selection before extension writes' {
         Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional -Times 0 -Exactly
     }
 
+    It 'does not enter legacy migration when approved ownership is absent' {
+        {
+            Resolve-AzdPimExtensionApplication -DisplayName 'revocation' -EndpointHost 'example.logic.azure.com' -State @{} -PersistState { throw 'Checkpoint' } -NativeApplicationApproval $script:approval
+        } | Should -Throw '*state-owned application does not match*'
+        Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional -Times 0 -Exactly
+    }
+
     It 'checks the returned appId against the native approval when the legacy client selector is absent' {
         Remove-Item Env:AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID
         Mock Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional {
@@ -482,7 +496,7 @@ Describe 'native application selection before extension writes' {
             }
         } -ParameterFilter { $Method -eq 'GET' }
         {
-            Resolve-AzdPimExtensionApplication -DisplayName 'revocation' -EndpointHost 'example.logic.azure.com' -State @{} -PersistState { throw 'A checkpoint was not expected.' } -NativeApplicationApproval $script:approval
+            Resolve-AzdPimExtensionApplication -DisplayName 'revocation' -EndpointHost 'example.logic.azure.com' -State $script:adopted -PersistState { throw 'A checkpoint was not expected.' } -NativeApplicationApproval $script:approval
         } | Should -Throw '*appId did not match*'
         Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional -Times 1 -Exactly -ParameterFilter { $Method -eq 'GET' }
         Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional -Times 0 -Exactly -ParameterFilter { $Method -ne 'GET' }
@@ -493,7 +507,7 @@ Describe 'native application selection before extension writes' {
             @{ value = 'https://other.logic.azure.com/workflows/a/triggers/manual/paths/invoke?api-version=2016-10-01' }
         } -ParameterFilter { $Method -eq 'POST' -and $Uri -match '/listCallbackUrl\?' }
         {
-            Initialize-AzdPimRevocationExtension -WorkflowResourceId $script:approval.workflowResourceId -WorkflowPrincipalId $script:approval.workflowPrincipalId -TenantId $script:approval.tenantId -EnvironmentName 'dev' -State @{} -PersistState { throw 'A checkpoint was not expected.' } -NativeApplicationApproval $script:approval
+            Initialize-AzdPimRevocationExtension -WorkflowResourceId $script:approval.workflowResourceId -WorkflowPrincipalId $script:approval.workflowPrincipalId -TenantId $script:approval.tenantId -EnvironmentName 'dev' -State $script:adopted -PersistState { throw 'A checkpoint was not expected.' } -NativeApplicationApproval $script:approval
         } | Should -Throw '*hostname does not match*'
         Should -Invoke Invoke-AzdPimAzRest -ModuleName AzdPim.Optional -Times 1 -Exactly
         Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Optional -Times 0 -Exactly

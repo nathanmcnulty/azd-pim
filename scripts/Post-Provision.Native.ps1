@@ -5,9 +5,11 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $workflowHostObservation = $null
 try {
-    $arguments = @{}
     # Snapshot the runner's authority before azd can replace process variables.
     $approval = [System.Collections.Generic.Dictionary[string,string]]::new()
+    $approval['projectRoot'] = $env:AZD_GUI_APPROVED_PROJECT_ROOT
+    $approval['environment'] = $env:AZD_GUI_APPROVED_ENVIRONMENT
+    $approval['expectedStateSha256'] = $env:AZD_GUI_APPROVED_STATE_SHA256
     $approval['tenantId'] = $env:AZD_GUI_APPROVED_TENANT_ID
     $approval['subscriptionId'] = $env:AZD_GUI_APPROVED_SUBSCRIPTION_ID
     $approval['operatorAccount'] = $env:AZD_GUI_APPROVED_OPERATOR_ACCOUNT
@@ -16,15 +18,14 @@ try {
     $approval['hostname'] = $env:AZD_GUI_APPROVED_WORKFLOW_HOSTNAME
     $approval['objectId'] = $env:AZD_GUI_APPROVED_APPLICATION_OBJECT_ID
     $approval['clientId'] = $env:AZD_GUI_APPROVED_APPLICATION_CLIENT_ID
-    if (Test-Path Env:AZD_GUI_APPROVED_*) {
-        foreach ($value in $approval.Values) {
-            if ([string]::IsNullOrWhiteSpace($value)) { throw 'Incomplete native approval.' }
-        }
-        $arguments.NativeApplicationApproval = [System.Collections.ObjectModel.ReadOnlyDictionary[string,string]]::new($approval)
-        # Require the actual deployment output, even if an inherited value matches.
-        Remove-Item Env:AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID -ErrorAction SilentlyContinue
+    foreach ($value in $approval.Values) {
+        if ([string]::IsNullOrWhiteSpace($value)) { throw 'Incomplete native approval.' }
     }
-    & (Join-Path $PSScriptRoot 'Post-Provision.ps1') -NativeWorkflowHostObservation ([ref] $workflowHostObservation) @arguments *> $null
+    $snapshot = [System.Collections.ObjectModel.ReadOnlyDictionary[string,string]]::new($approval)
+    # Require the actual deployment outputs, even if inherited values match.
+    Remove-Item Env:AZURE_ENV_NAME,Env:AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID -ErrorAction SilentlyContinue
+    & (Join-Path $PSScriptRoot 'Post-Provision.ps1') -NativeWorkflowHostObservation ([ref] $workflowHostObservation) `
+        -NativeApplicationApproval $snapshot *> $null
     if ($null -ne $workflowHostObservation) {
         [Console]::Out.WriteLine(($workflowHostObservation | ConvertTo-Json -Compress))
     }

@@ -29,6 +29,15 @@ function Invoke-MgGraphRequest {
     param($Method,$Uri,$Body)
     if ($Method -ne 'GET') { Trace "write $Method $Uri $($Body.principalId)"; return @{} }
     if ($Uri -like '*/roleDefinitions*') { Trace 'probe'; return }
+    if ($Uri -like "*/applications/${global:object}?*") {
+        Trace 'application'
+        return @{
+            id = $global:object; appId = $global:client; signInAudience = 'AzureADMyOrg'
+            displayName = if ($case -eq 'wrong-display') { 'other' } else { 'azd-pim fixture - Session Revocation' }
+            identifierUris = @("api://example.logic.azure.com/$global:client")
+            api = @{ requestedAccessTokenVersion = 2 }
+        }
+    }
     if ($Uri -like '*/appRoleAssignments') {
         Trace 'lookup'
         if ($case -eq 'late-principal') { $env:AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID = $other }
@@ -48,18 +57,20 @@ function Invoke-MgGraphRequest {
     @'
 function New-AzdPimPlan {
     Trace 'plan'
+    if ($case -eq 'checkpoint-drift') { Add-Content $global:stateFile ' ' }
     if ($case -eq 'plan-drift') { $global:drift = $true }
     $tier = @{ roles = @(); roleRules = @() }
     @{ tenantId = if ($case -eq 'wrong-plan') { $other } else { $tenant }
        tiers = @{ privileged = $tier; lessPrivileged = $tier } }
 }
 function Invoke-AzdPimApply {
+    param($Plan, $ExistingState, $Confirm, $StateChanged)
     Trace 'apply'
     if ($case -eq 'apply-drift') {
         $global:drift = $true
         Invoke-AzdPimGraphRequest -Method PATCH -Uri 'https://graph.microsoft.com/v1.0/fixture' -Body @{}
     }
-    @{ contexts = @(); conditionalAccessPolicies = @() }
+    $ExistingState
 }
 function Write-AzdPimPlanReport { Trace 'report' }
 Export-ModuleMember -Function New-AzdPimPlan,Invoke-AzdPimApply,Write-AzdPimPlanReport
@@ -67,8 +78,7 @@ Export-ModuleMember -Function New-AzdPimPlan,Invoke-AzdPimApply,Write-AzdPimPlan
     @'
 function Get-AzdPimPortalLinks { [pscustomobject]@{ fixture = 'fixture' } }
 function New-AzdPimDeploymentReceipt { @{} }
-function Save-AzdPimState { Trace 'state' }
-Export-ModuleMember -Function Get-AzdPimPortalLinks,New-AzdPimDeploymentReceipt,Save-AzdPimState
+Export-ModuleMember -Function Get-AzdPimPortalLinks,New-AzdPimDeploymentReceipt
 '@ | Add-Content "$root/scripts/AzdPim.Common.psm1"
     @'
 function Invoke-AzdPimAzRest {
@@ -103,6 +113,11 @@ $other = '66666666-6666-4666-8666-666666666666'
 $operator = 'operator@example.invalid'
 $workflow = "/subscriptions/$sub/resourceGroups/rg/providers/Microsoft.Logic/workflows/pim-revoke-example"
 $global:drift = $global:updated = $false
+$env:AZD_GUI_APPROVED_PROJECT_ROOT = if ($case -eq 'wrong-root') { "$PWD/other" } else { $PWD.ProviderPath }
+$env:AZD_GUI_APPROVED_ENVIRONMENT = 'fixture'
+$env:AZD_GUI_APPROVED_STATE_SHA256 = $env:FIXTURE_DIGEST
+$global:stateFile = "$PWD/.azure/fixture/azd-pim-state.json"
+if ($case -eq 'pre-override') { $env:AZD_PIM_STATE_PATH = "$PWD/elsewhere" }
 $env:AZD_GUI_APPROVED_TENANT_ID = $tenant
 $env:AZD_GUI_APPROVED_SUBSCRIPTION_ID = $sub
 $env:AZD_GUI_APPROVED_OPERATOR_ACCOUNT = $operator
@@ -121,7 +136,11 @@ function azd {
     'AZD_PIM_MODE=enforced'
     'AZD_PIM_ENABLE_SESSION_REVOCATION=true'
     'AZURE_RESOURCE_GROUP=rg'
-    'AZURE_ENV_NAME=fixture'
+    if ($case -eq 'wrong-environment') { 'AZURE_ENV_NAME=other' } else { 'AZURE_ENV_NAME=fixture' }
+    if ($case -eq 'override') { "AZD_PIM_STATE_PATH=$PWD/redirected" }
+    'AZD_GUI_APPROVED_PROJECT_ROOT=/untrusted'
+    'AZD_GUI_APPROVED_ENVIRONMENT=other'
+    'AZD_GUI_APPROVED_STATE_SHA256=absent'
     "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID=$workflow"
     "AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID=$object"
     "AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID=$client"
@@ -150,7 +169,31 @@ exit $LASTEXITCODE
 '@ | Set-Content "$root/runner.ps1"
 
     function Invoke-Fixture($scenario) {
+        $directory = "$root/.azure/fixture"
+        New-Item -ItemType Directory $directory -Force | Out-Null
+        [IO.File]::SetUnixFileMode("$root/.azure", 0x1c0)
+        [IO.File]::SetUnixFileMode($directory, 0x1c0)
+        $application = @{
+            objectId = '33333333-3333-4333-8333-333333333333'
+            clientId = '44444444-4444-4444-8444-444444444444'
+            ownershipSource = if ($scenario -eq 'legacy') { 'legacyEnvironmentValidated' } else { 'explicitAdoption' }
+            configurationState = 'configured'
+            identifierUri = 'api://example.logic.azure.com/44444444-4444-4444-8444-444444444444'
+        }
+        if ($scenario -eq 'missing-record') { $application = $null }
+        $stateFile = "$directory/azd-pim-state.json"
+        @{
+            tenantId = if ($scenario -eq 'foreign-state') { 'other' } else { '11111111-1111-4111-8111-111111111111' }
+            schemaVersion = '1.1'; contexts = @{}; conditionalAccessPolicies = @{}
+            appliedRoleRules = @{}; pendingRoleRules = @{}
+            optionalResources = @{ sessionRevocation = @{ application = $application } }
+        } | ConvertTo-Json -Depth 10 | Set-Content $stateFile
+        [IO.File]::SetUnixFileMode($stateFile, 0x180)
+        $digest = (Get-FileHash $stateFile).Hash.ToLowerInvariant()
+        if ($scenario -eq 'stale') { $digest = '0' * 64 }
+        if ($scenario -eq 'missing-state') { Remove-Item $stateFile }
         $start = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+        $start.Environment['FIXTURE_DIGEST'] = $digest
         $start.WorkingDirectory = $root
         $start.UseShellExecute = $false
         $start.RedirectStandardOutput = $start.RedirectStandardError = $true
@@ -172,12 +215,13 @@ exit $LASTEXITCODE
     }
 }
 
-Describe 'Native approval boundaries' {
+Describe 'Native approval boundaries' -Skip:(-not $IsLinux) {
     BeforeEach { New-Item -ItemType Directory "$root/reports" -Force | Out-Null }
     AfterEach { Remove-Item "$root/reports" -Recurse -Force }
 
     It 'rejects <_> with no writes or login' -ForEach @(
-        'partial','failed-import','import-tenant','import-sub','principal','missing-output',
+        'wrong-root','wrong-environment','override','pre-override','missing-state','missing-record',
+        'foreign-state','legacy','stale','wrong-display','checkpoint-drift','partial','failed-import','import-tenant','import-sub','principal','missing-output',
         'cli-sub','cli-tenant','cli-account','both-tenants','both-accounts',
         'graph-tenant','graph-account','missing-session','missing-scope','arm-principal','wrong-plan','plan-drift'
     ) {
@@ -185,8 +229,9 @@ Describe 'Native approval boundaries' {
         $result.Code | Should -Be 1
         $result.Output | Should -BeNullOrEmpty
         $result.Error.TrimEnd() | Should -BeExactly 'The azd-pim post-provision stage failed.'
-        @($result.Calls | Where-Object { $_ -notin 'import','cli','probe','plan' }) | Should -BeNullOrEmpty
-        if ($_ -in 'wrong-plan','plan-drift') { $result.Calls | Should -Contain 'plan' }
+        @($result.Calls | Where-Object { $_ -notin 'import','cli','probe','plan','application' }) | Should -BeNullOrEmpty
+        if ($_ -eq 'wrong-display') { $result.Calls | Should -Contain 'application' }
+        if ($_ -in 'wrong-plan','plan-drift','checkpoint-drift') { $result.Calls | Should -Contain 'plan' }
         else { $result.Calls | Should -Not -Contain 'plan' }
         if ($_ -like 'cli-*' -or $_ -like 'both-*') {
             $result.Calls | Should -Contain 'cli'
@@ -214,6 +259,8 @@ Describe 'Native approval boundaries' {
         $result.Code | Should -Be 0 -Because ($result.Calls -join ',')
         $result.Output | Should -Match '"hostname":"example.logic.azure.com"'
         $result.Calls | Should -Contain 'probe'
+        $result.Calls | Should -Contain 'application'
+        [int][IO.File]::GetUnixFileMode("$root/.azure/fixture/azd-pim-state.json") | Should -Be 0x180
         $result.Calls | Should -Contain 'apply'
         $result.Calls | Should -Not -Contain 'interactive'
         $id = '55555555-5555-4555-8555-555555555555'

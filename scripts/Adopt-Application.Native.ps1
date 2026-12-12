@@ -1,5 +1,5 @@
 #Requires -Version 7.6
-# In-process contract only. The trusted host owns the project lock, verified
+# In-process contract only. The host owns outer exclusion, verified
 # readers and one-shot decision. No environment import, login or lifecycle hook.
 using namespace System.Text.Json
 using namespace System.Text.Json.Nodes
@@ -17,7 +17,7 @@ $WarningPreference = $InformationPreference = $ProgressPreference = 'SilentlyCon
 
 function Get-ApprovalSnapshot {
     $fields = @(
-        'tenantId', 'subscriptionId', 'operatorAccount', 'workflowResourceId', 'hostname',
+        'projectRoot', 'tenantId', 'subscriptionId', 'operatorAccount', 'workflowResourceId', 'hostname',
         'workflowPrincipalId', 'objectId', 'clientId', 'environment', 'expiresAt', 'approved', 'expectedStateSha256'
     )
     $copy = [Collections.Generic.Dictionary[string,object]]::new()
@@ -26,7 +26,7 @@ function Get-ApprovalSnapshot {
         if ($key -isnot [string] -or $key -cnotin $fields) { throw 'Unknown field.' }
         $value = $Decision[$key]
         if ($key -ceq 'approved') {
-            if ($value -isnot [bool] -or -not $value) { throw 'Approval required.' }
+            if ($value -isnot [bool]) { throw 'Approval required.' }
         } elseif ($value -isnot [string]) { throw 'String required.' }
         $copy.Add($key, $value)
     }
@@ -52,27 +52,8 @@ function Get-ApprovalSnapshot {
     return [Collections.ObjectModel.ReadOnlyDictionary[string,object]]::new($copy)
 }
 
-function Read-CheckedState {
-    foreach ($directory in $azureRoot, $environmentRoot) {
-        if (-not [Directory]::Exists($directory) -or ([File]::GetAttributes($directory) -band [FileAttributes]::ReparsePoint)) {
-            throw 'Unsafe environment directory.'
-        }
-    }
-    if (-not [Path]::Exists($path)) {
-        if ($expected -cne 'absent') { throw 'Missing checkpoint.' }
-        return
-    }
-    if (([File]::GetAttributes($path) -band [FileAttributes]::ReparsePoint) -or $expected -ceq 'absent') {
-        throw 'Unexpected checkpoint.'
-    }
-    $bytes = [File]::ReadAllBytes($path)
-    $hash = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($bytes))
-    if (-not $hash.Equals($expected)) { throw 'Checkpoint changed.' }
-    return ,$bytes
-}
-
 function Get-OwnershipState {
-    $bytes = Read-CheckedState
+    $bytes = $transaction.Read()
     if ($null -eq $bytes) {
         $state = [JsonNode]::Parse('{"schemaVersion":"1.1","contexts":{},"conditionalAccessPolicies":{},"appliedRoleRules":{},"pendingRoleRules":{}}')
         $state['tenantId'] = [JsonValue]::Create([string]$approval.tenantId)
@@ -114,16 +95,15 @@ function Get-OwnershipState {
     return ,$state
 }
 
+$transaction = $null
 try {
     Import-Module (Join-Path $PSScriptRoot 'AzdPim.Common.psm1') -Force -Scope Local
     Import-Module (Join-Path $PSScriptRoot 'AzdPim.Optional.psm1') -Force -Scope Local
     $approval = Get-ApprovalSnapshot
+    if (-not $approval.approved) { return [ordered]@{ outcome = 'declined' } }
     $expiry = [DateTimeOffset]::Parse($approval.expiresAt, [cultureinfo]::InvariantCulture)
-    if ($expiry -le [DateTimeOffset]::UtcNow -or $env:AZD_PIM_STATE_PATH) { throw 'Invalid authority.' }
-    $azureRoot = [Path]::Combine([Path]::GetDirectoryName($PSScriptRoot), '.azure')
-    $environmentRoot = [Path]::Combine($azureRoot, $approval.environment)
-    $path = [Path]::Combine($environmentRoot, 'azd-pim-state.json')
-    $expected = $approval.expectedStateSha256
+    if ($expiry -le [DateTimeOffset]::UtcNow) { throw 'Expired.' }
+    $transaction = Open-AzdPimCheckpoint -Approval $approval
     $identifierUri = "api://$($approval.hostname)/$($approval.clientId)"
     $state = Get-OwnershipState
     $checkpoint = [Text.Encoding]::UTF8.GetBytes($state.ToJsonString())
@@ -143,24 +123,28 @@ try {
         -ClientId $approval.clientId -IdentifierUri $identifierUri
 
     # Consume the exact authority once, before even staging the checkpoint.
-    $null = Read-CheckedState
+    $null = $transaction.Read()
     if ($expiry -le [DateTimeOffset]::UtcNow) { throw 'Expired.' }
     $accepted = & $Recheck $approval
-    if ($accepted -isnot [bool] -or -not $accepted) { throw 'Refused.' }
-    $assertCurrent = {
-        $null = Read-CheckedState
-        if ($expiry -le [DateTimeOffset]::UtcNow) { throw 'Expired.' }
-    }
-    & $assertCurrent
-    Save-AzdPimState -AdoptionBytes $checkpoint -AdoptionPath $path -CreateOnly:($expected -ceq 'absent') -AssertCurrent $assertCurrent
-    $expected = $intended
-    $null = Read-CheckedState
-    [ordered]@{
-        applicationObjectId = $approval.objectId
-        applicationClientId = $approval.clientId
-        ownershipSource = 'explicitAdoption'
-        stateSha256 = $expected
+    if ($accepted -isnot [bool]) { throw 'Invalid decision.' }
+    if (-not $accepted) { return [ordered]@{ outcome = 'declined' } }
+    if ($expiry -le [DateTimeOffset]::UtcNow) { throw 'Expired.' }
+    Save-AzdPimState -Transaction $transaction -AdoptionBytes $checkpoint -Intended $intended -ExpiresAt $expiry
+    return [ordered]@{
+        outcome = 'ownershipRecorded'
+        receipt = [ordered]@{
+            applicationObjectId = $approval.objectId
+            applicationClientId = $approval.clientId
+            ownershipSource = 'explicitAdoption'
+            stateSha256 = $intended
+        }
     }
 } catch {
-    throw 'Application ownership could not be confirmed.'
+    if ($null -ne $transaction -and $transaction.ReplacementAttempted) {
+        $null = $transaction.Reconcile()
+        return [ordered]@{ outcome = 'commitUncertain' }
+    }
+    return [ordered]@{ outcome = 'failedBeforeCommit' }
+} finally {
+    if ($null -ne $transaction) { $transaction.Dispose() }
 }

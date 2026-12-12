@@ -35,7 +35,9 @@ Session revocation cannot be safely tested with a synthetic callback because a v
 ## Native workflow-host observation
 
 A separately reviewed native runner can invoke `scripts/Post-Provision.Native.ps1`
-with exclusive ownership of the child's stdout. The normal `azure.yaml` hook
+with exclusive ownership of the child's stdout and the complete
+[approved deployment binding](native-application-adoption.md#separate-approved-lifecycle-route).
+Missing approval fails closed. The normal `azure.yaml` hook
 continues to invoke `Post-Provision.ps1` directly.
 
 On complete enforced success with session revocation enabled, the native entry

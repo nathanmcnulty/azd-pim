@@ -230,31 +230,40 @@ function Get-AzdPimState {
     return Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -Depth 100
 }
 
+function Open-AzdPimCheckpoint {
+    param([Parameter(Mandatory)] [System.Collections.IDictionary] $Approval)
+
+    $root = $Approval.projectRoot
+    if (-not $IsLinux -or $root -isnot [string] -or
+        $Approval.environment -cnotmatch '\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\z' -or
+        $Approval.expectedStateSha256 -cnotmatch '\A(?:absent|[a-f0-9]{64})\z' -or
+        $null -ne $env:AZD_PIM_STATE_PATH) {
+        throw 'Unsupported or untrusted native checkpoint location.'
+    }
+    Add-Type -Path (Join-Path $PSScriptRoot 'AzdPim.Checkpoint.cs') -ErrorAction Stop
+    return [AzdPim.Checkpoint]::new($root, $Approval.environment, $Approval.expectedStateSha256)
+}
+
 function Save-AzdPimState {
     [CmdletBinding(DefaultParameterSetName='Deployment')]
     param(
         [Parameter(Mandatory, ParameterSetName='Deployment')] [object] $State,
         [Parameter(Mandatory, ParameterSetName='Adoption')] [byte[]] $AdoptionBytes,
-        [Parameter(Mandatory, ParameterSetName='Adoption')] [string] $AdoptionPath,
-        [Parameter(Mandatory, ParameterSetName='Adoption')] [scriptblock] $AssertCurrent,
-        [Parameter(ParameterSetName='Adoption')] [switch] $CreateOnly
+        [Parameter(Mandatory, ParameterSetName='Adoption')] [string] $Intended,
+        [Parameter(Mandatory, ParameterSetName='Adoption')] [DateTimeOffset] $ExpiresAt,
+        [Parameter(Mandatory, ParameterSetName='Adoption')]
+        [Parameter(ParameterSetName='Deployment')] [object] $Transaction
     )
 
-    if ($PSCmdlet.ParameterSetName -eq 'Adoption') {
-        # Only the pre-existing, host-locked environment directory is eligible.
-        # A unique sibling avoids following a stale or redirected .tmp file.
-        $temporaryPath = "$AdoptionPath.$([guid]::NewGuid().ToString('N')).tmp"
-        $stream = [IO.File]::Open($temporaryPath, 'CreateNew', 'Write', 'None')
-        try {
-            try {
-                $stream.Write($AdoptionBytes)
-                $stream.Flush($true)
-            } finally { $stream.Dispose() }
-            & $AssertCurrent
-            [IO.File]::Move($temporaryPath, $AdoptionPath, -not $CreateOnly)
-        } finally {
-            if ([IO.File]::Exists($temporaryPath)) { [IO.File]::Delete($temporaryPath) }
+    if ($null -ne $Transaction) {
+        if ($PSCmdlet.ParameterSetName -eq 'Deployment') {
+            $AdoptionBytes = [Text.Encoding]::UTF8.GetBytes(($State | ConvertTo-Json -Depth 100))
+            $Intended = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($AdoptionBytes))
+            $ExpiresAt = [DateTimeOffset]::MaxValue
         }
+        $Transaction.Stage($AdoptionBytes, $Intended)
+        $Transaction.Replace($ExpiresAt)
+        $Transaction.Confirm()
         return
     }
 
@@ -436,6 +445,7 @@ Export-ModuleMember -Function @(
     'Get-AzdPimStatePath',
     'Get-AzdPimState',
     'Save-AzdPimState',
+    'Open-AzdPimCheckpoint',
     'Get-AzdPimPortalLinks',
     'New-AzdPimDeploymentReceipt',
     'Confirm-AzdPimAllRoleScopes'

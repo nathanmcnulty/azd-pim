@@ -10,7 +10,16 @@ BeforeAll {
     New-ModuleManifest -Path (Join-Path $graphModule 'Microsoft.Graph.Authentication.psd1') -ModuleVersion '2.30.0'
 
     @'
+function Open-AzdPimCheckpoint {
+    $fixture = [pscustomobject]@{}
+    $fixture | Add-Member ScriptMethod Read {
+        return ,([Text.Encoding]::UTF8.GetBytes('{"schemaVersion":"1.1","tenantId":"11111111-1111-4111-8111-111111111111"}'))
+    }
+    $fixture | Add-Member ScriptMethod Dispose { }
+    $fixture
+}
 function Import-AzdEnvironment {
+    $global:LASTEXITCODE = 0
     $env:AZURE_SUBSCRIPTION_ID = '22222222-2222-4222-8222-222222222222'
     $env:AZURE_RESOURCE_GROUP = 'rg-fixture'
     $env:AZURE_ENV_NAME = 'dev'
@@ -57,6 +66,10 @@ function Connect-AzdPimConfiguredGraph { Write-Host 'ordinary synthetic authenti
     }, $false))
     $functions.Count | Should -Be $names.Count
     $fake = @'
+function Assert-AzdPimApprovedApplicationSelection { }
+function Assert-AzdPimApprovedGraphContext { }
+function Assert-AzdPimApprovedWorkflowIdentity { }
+function Assert-AzdPimDeploymentApplication { }
 $script:callbackReads = 0
 function Invoke-AzdPimAzRest {
     param($Method, $Uri)
@@ -93,6 +106,20 @@ function Enable-AzdPimRevocationExtensionForRoles {
         $start.Environment['PSModulePath'] = $fixtureModules
         $start.Environment['PATH'] = $fixtureRoot
         $start.Environment['AZD_PIM_FIXTURE'] = $Scenario
+        foreach ($key in @($start.Environment.Keys -match '^AZD_GUI_APPROVED_')) { $null = $start.Environment.Remove($key) }
+        if (-not $Ordinary -and $Scenario -ne 'missing-authority') {
+            $start.Environment['AZD_GUI_APPROVED_PROJECT_ROOT'] = $fixtureRoot
+            $start.Environment['AZD_GUI_APPROVED_ENVIRONMENT'] = 'dev'
+            $start.Environment['AZD_GUI_APPROVED_STATE_SHA256'] = 'a' * 64
+            $start.Environment['AZD_GUI_APPROVED_TENANT_ID'] = '11111111-1111-4111-8111-111111111111'
+            $start.Environment['AZD_GUI_APPROVED_SUBSCRIPTION_ID'] = '22222222-2222-4222-8222-222222222222'
+            $start.Environment['AZD_GUI_APPROVED_OPERATOR_ACCOUNT'] = 'operator@example.invalid'
+            $start.Environment['AZD_GUI_APPROVED_WORKFLOW_RESOURCE_ID'] = '/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-fixture/providers/Microsoft.Logic/workflows/pim-revoke-sessions-example'
+            $start.Environment['AZD_GUI_APPROVED_WORKFLOW_HOSTNAME'] = 'example.logic.azure.com'
+            $start.Environment['AZD_GUI_APPROVED_WORKFLOW_PRINCIPAL_ID'] = '55555555-5555-4555-8555-555555555555'
+            $start.Environment['AZD_GUI_APPROVED_APPLICATION_OBJECT_ID'] = '33333333-3333-4333-8333-333333333333'
+            $start.Environment['AZD_GUI_APPROVED_APPLICATION_CLIENT_ID'] = '44444444-4444-4444-8444-444444444444'
+        }
         $entryPoint = if ($Ordinary) { 'Post-Provision.ps1' } else { 'Post-Provision.Native.ps1' }
         foreach ($argument in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $fixtureScripts $entryPoint))) {
             $start.ArgumentList.Add($argument)
@@ -122,9 +149,10 @@ Describe 'Native workflow hostname observation' {
     It 'emits no pair for <Scenario> and preserves the terminal outcome' -ForEach @(
         @{ Scenario = 'role-failure'; ExitCode = 1 }
         @{ Scenario = 'receipt-failure'; ExitCode = 1 }
-        @{ Scenario = 'plan'; ExitCode = 0 }
-        @{ Scenario = 'disabled'; ExitCode = 0 }
-        @{ Scenario = 'invalid-host'; ExitCode = 0 }
+        @{ Scenario = 'missing-authority'; ExitCode = 1 }
+        @{ Scenario = 'plan'; ExitCode = 1 }
+        @{ Scenario = 'disabled'; ExitCode = 1 }
+        @{ Scenario = 'invalid-host'; ExitCode = 1 }
     ) {
         $result = Invoke-SyntheticPostProvision $Scenario
         $result.ExitCode | Should -Be $ExitCode

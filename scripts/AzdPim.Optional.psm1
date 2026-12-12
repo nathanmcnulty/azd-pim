@@ -273,11 +273,27 @@ function Assert-AzdPimApprovedApplicationSelection {
     $optional = Get-AzdPimObjectProperty -Object $State -Name 'optionalResources'
     $revocation = Get-AzdPimObjectProperty -Object $optional -Name 'sessionRevocation'
     $recorded = Get-AzdPimObjectProperty -Object $revocation -Name 'application'
-    if ($null -ne $recorded -and (
-        [string](Get-AzdPimObjectProperty -Object $recorded -Name 'objectId') -ine $objectId -or
-        [string](Get-AzdPimObjectProperty -Object $recorded -Name 'clientId') -ine $clientId)) {
-        throw 'The state-owned application does not match the native approval.'
+    if ($null -eq $recorded -or
+        -not $objectId.Equals((Get-AzdPimObjectProperty -Object $recorded -Name 'objectId')) -or
+        -not $clientId.Equals((Get-AzdPimObjectProperty -Object $recorded -Name 'clientId')) -or
+        -not 'explicitAdoption'.Equals((Get-AzdPimObjectProperty -Object $recorded -Name 'ownershipSource')) -or
+        -not 'configured'.Equals((Get-AzdPimObjectProperty -Object $recorded -Name 'configurationState')) -or
+        -not "api://$hostname/$clientId".Equals((Get-AzdPimObjectProperty -Object $recorded -Name 'identifierUri'))) {
+        throw 'The state-owned application does not match the explicit native approval.'
     }
+}
+
+function Assert-AzdPimDeploymentApplication {
+    param([Parameter(Mandatory)] [System.Collections.IDictionary] $Approval)
+
+    # Deployment has a display-name prerequisite beyond the ownership projection.
+    # This exact GET cannot enter the resolver's repair or legacy migration paths.
+    $uri = "$script:GraphV1/applications/$($Approval.objectId)?`$select=id,appId,displayName,signInAudience,identifierUris,api"
+    $application = Invoke-AzdPimGraphRequest -Method GET -Uri $uri
+    $displayName = "azd-pim $($Approval.environment) - Session Revocation"
+    if (-not $displayName.Equals($application.displayName)) { throw 'Incompatible application display name.' }
+    Assert-AzdPimExtensionApplication -AdoptionProjection -Application $application -ObjectId $Approval.objectId `
+        -ClientId $Approval.clientId -IdentifierUri "api://$($Approval.hostname)/$($Approval.clientId)"
 }
 
 function Resolve-AzdPimExtensionApplication {
@@ -308,15 +324,14 @@ function Resolve-AzdPimExtensionApplication {
         $allowMissing = [string](Get-AzdPimObjectProperty -Object $recorded -Name 'configurationState') -eq 'created'
         Assert-AzdPimExtensionApplication -Application $application -DisplayName $DisplayName -ObjectId $objectId -ClientId $clientId -IdentifierUri $identifierUri -AllowMissingIdentifierUri:$allowMissing -AllowIncorrectAccessTokenVersion
     } else {
+        if ($null -ne $NativeApplicationApproval) { throw 'Explicit adoption is required.' }
         $legacyObjectId = ([string]$env:AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID).Trim()
         $legacyClientId = ([string]$env:AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID).Trim()
         if ($legacyObjectId) {
             Assert-AzdPimGuid -Value $legacyObjectId -Name 'AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID'
             if ($legacyClientId) { Assert-AzdPimGuid -Value $legacyClientId -Name 'AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID' }
             $application = Invoke-AzdPimGraphRequest -Method GET -Uri "$script:GraphV1/applications/${legacyObjectId}?`$select=id,appId,displayName,signInAudience,identifierUris,api"
-            $resolvedClientId = if ($null -ne $NativeApplicationApproval) {
-                [string]$NativeApplicationApproval.clientId
-            } elseif ($legacyClientId) {
+            $resolvedClientId = if ($legacyClientId) {
                 $legacyClientId
             } else {
                 [string]$application.appId
@@ -748,6 +763,7 @@ Export-ModuleMember -Function @(
     'Assert-AzdPimExtensionApplication',
     'New-AzdPimWorkflowHostObservation',
     'Assert-AzdPimApprovedApplicationSelection',
+    'Assert-AzdPimDeploymentApplication',
     'Assert-AzdPimApprovedWorkflowIdentity',
     'Enable-AzdPimRevocationWorkflowOAuth',
     'Set-AzdPimRevocationCustomExtension',
