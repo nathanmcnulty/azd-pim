@@ -305,3 +305,24 @@ Describe 'azd-pim configuration parsing' {
         }
     }
 }
+
+Describe 'Ordinary standalone state overrides' {
+    BeforeEach {
+        $originalOverride = $env:AZD_PIM_STATE_PATH
+        $env:AZD_PIM_STATE_PATH = Join-Path $TestDrive "local/$([guid]::NewGuid()).json"
+    }
+    AfterEach { $env:AZD_PIM_STATE_PATH = $originalOverride }
+
+    It 'retains custom paths for ordinary creation and updates' {
+        Save-AzdPimState -State @{ contexts = @{} }
+        Save-AzdPimState -State @{ contexts = @{ example = 'saved' } }
+        (Get-AzdPimState).contexts.example | Should -BeExactly 'saved'
+        Get-AzdPimStatePath | Should -BeExactly $env:AZD_PIM_STATE_PATH
+    }
+
+    It 'never writes explicit adoption through the unprotected override path' {
+        $managed = @{ optionalResources = @{ sessionRevocation = @{ application = @{ ownershipSource = 'explicitAdoption' } } } }
+        { Save-AzdPimState -State $managed } | Should -Throw
+        Test-Path $env:AZD_PIM_STATE_PATH | Should -BeFalse
+    }
+}

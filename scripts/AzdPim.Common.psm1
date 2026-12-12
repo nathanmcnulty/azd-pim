@@ -227,7 +227,18 @@ function Get-AzdPimState {
     if (-not (Test-Path -LiteralPath $path)) {
         return $null
     }
-    return Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -Depth 100
+    return ConvertFrom-AzdPimStateJson -Json (Get-Content -LiteralPath $path -Raw -ErrorAction Stop)
+}
+
+function ConvertFrom-AzdPimStateJson {
+    param([Parameter(Mandatory)] [string] $Json)
+    ConvertFrom-Json -InputObject $Json -Depth 100 -ErrorAction Stop
+}
+
+function Import-AzdPimCheckpointType {
+    # Load identical pinned source once, even when host and project assets
+    # reside in different directories in the same PowerShell process.
+    Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'AzdPim.Checkpoint.cs'))) -ErrorAction Stop
 }
 
 function Open-AzdPimCheckpoint {
@@ -240,8 +251,52 @@ function Open-AzdPimCheckpoint {
         $null -ne $env:AZD_PIM_STATE_PATH) {
         throw 'Unsupported or untrusted native checkpoint location.'
     }
-    Add-Type -Path (Join-Path $PSScriptRoot 'AzdPim.Checkpoint.cs') -ErrorAction Stop
+    Import-AzdPimCheckpointType
     return [AzdPim.Checkpoint]::new($root, $Approval.environment, $Approval.expectedStateSha256)
+}
+
+function Get-AzdPimExplicitApplication {
+    param([AllowNull()] [object] $State)
+
+    foreach ($key in 'optionalResources', 'sessionRevocation', 'application') {
+        if ($null -eq $State -or $null -eq $State.PSObject.Properties[$key]) { return }
+        $State = $State.PSObject.Properties[$key].Value
+    }
+    if ($null -ne $State -and $State.PSObject.Properties['ownershipSource'] -and
+        $State.ownershipSource -eq 'explicitAdoption') { return $State }
+}
+
+function Open-AzdPimStandaloneCheckpoint {
+    param([Parameter(Mandatory)] [string] $Path, [bool] $ExplicitOwnership)
+
+    # Classify the destination itself, including canonical-path overrides.
+    # The lock must precede inspection, even for an absent or pre-adoption file.
+    if (-not $IsLinux -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64' -or
+        [IO.Path]::GetFileName($Path) -cne 'azd-pim-state.json') { return }
+    $folder = [IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($Path))
+    if ($null -eq $folder.Parent -or $folder.Parent.Name -cne '.azure') {
+        # A symlinked directory must not turn an override into an unlocked
+        # path to an environment's canonical checkpoint.
+        for ($dir = $folder; $null -ne $dir; $dir = $dir.Parent) {
+            if ($null -ne $dir.LinkTarget) { throw 'Ambiguous checkpoint path.' }
+        }
+        return
+    }
+    Import-AzdPimCheckpointType
+    return [AzdPim.Checkpoint]::OpenStandalone($folder.Parent.Parent.FullName, $folder.Name, $ExplicitOwnership)
+}
+
+function Assert-AzdPimStandaloneOwnership {
+    param([AllowNull()] [object] $Current, [object] $Proposed, [AllowNull()] [object] $Next, [AllowNull()] [object] $Transaction)
+
+    $prior = Get-AzdPimExplicitApplication $Current
+    if ($null -eq $prior -and $null -eq $Next) { return }
+    if ($null -eq $Transaction -or $null -eq $prior -or $null -eq $Next -or
+        -not $Current.tenantId.Equals($Proposed.tenantId) -or -not $prior.objectId.Equals($Next.objectId) -or
+        -not $prior.clientId.Equals($Next.clientId) -or -not $prior.identifierUri.Equals($Next.identifierUri) -or
+        -not $prior.ownershipSource.Equals($Next.ownershipSource)) {
+        throw 'Standalone save cannot replace or redirect explicit application ownership.'
+    }
 }
 
 function Save-AzdPimState {
@@ -255,24 +310,51 @@ function Save-AzdPimState {
         [Parameter(ParameterSetName='Deployment')] [object] $Transaction
     )
 
-    if ($null -ne $Transaction) {
-        if ($PSCmdlet.ParameterSetName -eq 'Deployment') {
-            $AdoptionBytes = [Text.Encoding]::UTF8.GetBytes(($State | ConvertTo-Json -Depth 100))
-            $Intended = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($AdoptionBytes))
-            $ExpiresAt = [DateTimeOffset]::MaxValue
-        }
-        $Transaction.Stage($AdoptionBytes, $Intended)
-        $Transaction.Replace($ExpiresAt)
-        $Transaction.Confirm()
-        return
+    if ($PSCmdlet.ParameterSetName -eq 'Deployment') {
+        $json = $State | ConvertTo-Json -Depth 100 -WarningAction Stop
+        $AdoptionBytes = [Text.Encoding]::UTF8.GetBytes($json)
+        $Intended = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($AdoptionBytes))
+        $ExpiresAt = [DateTimeOffset]::MaxValue
     }
+    # Validate the final serialized bytes with the ordinary reader before staging.
+    $proposed = ConvertFrom-AzdPimStateJson -Json ([Text.UTF8Encoding]::new($false, $true).GetString($AdoptionBytes))
+    $owned = $null
+    try {
+        if ($null -eq $Transaction) {
+            $path = [IO.Path]::GetFullPath((Get-AzdPimStatePath))
+            $next = Get-AzdPimExplicitApplication $proposed
+            $owned = Open-AzdPimStandaloneCheckpoint -Path $path -ExplicitOwnership ($null -ne $next)
+            if ($null -ne $owned) {
+                $Transaction = $owned
+                $bytes = $owned.Read()
+                $current = if ($null -ne $bytes) {
+                    ConvertFrom-AzdPimStateJson -Json ([Text.UTF8Encoding]::new($false, $true).GetString($bytes))
+                }
+            } else {
+                $current = Get-AzdPimState
+            }
+            Assert-AzdPimStandaloneOwnership -Current $current -Proposed $proposed -Next $next -Transaction $owned
+        }
+        if ($null -ne $Transaction) {
+            $Transaction.Stage($AdoptionBytes, $Intended)
+            $Transaction.Replace($ExpiresAt)
+            $Transaction.Confirm()
+            return
+        }
 
-    $path = Get-AzdPimStatePath
-    $directory = Split-Path -Parent $path
-    New-Item -ItemType Directory -Path $directory -Force | Out-Null
-    $temporaryPath = "$path.tmp"
-    $State | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $temporaryPath -Encoding utf8NoBOM
-    Move-Item -LiteralPath $temporaryPath -Destination $path -Force
+        # Ordinary noncanonical overrides and platforms without native support.
+        $directory = Split-Path -Parent $path
+        New-Item -ItemType Directory -Path $directory -Force | Out-Null
+        $temporaryPath = "$path.$([guid]::NewGuid().ToString('N')).tmp"
+        try {
+            Set-Content -LiteralPath $temporaryPath -Value $json -Encoding utf8NoBOM -ErrorAction Stop
+            [IO.File]::Move($temporaryPath, $path, $true)
+        } finally {
+            if ([IO.File]::Exists($temporaryPath)) { [IO.File]::Delete($temporaryPath) }
+        }
+    } finally {
+        if ($null -ne $owned) { $owned.Dispose() }
+    }
 }
 
 function Get-AzdPimPortalLinks {

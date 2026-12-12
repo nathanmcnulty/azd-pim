@@ -87,6 +87,176 @@ Describe 'Bounded explicit application adoption' -Skip:(-not $IsLinux) {
             return $calls.confirm -eq 1
         }
     }
+    Context 'Standalone writer compatibility' {
+        BeforeEach {
+            $previousName = $env:AZURE_ENV_NAME
+            $env:AZURE_ENV_NAME = $environment
+            $localScripts = Join-Path $project 'scripts'
+            New-Item -ItemType Directory $localScripts -Force | Out-Null
+            Copy-Item "$scripts/*" $localScripts -Force
+            $commonModule = Import-Module "$localScripts/AzdPim.Common.psm1" -PassThru -Force
+            Get-AzdPimStatePath | Should -BeExactly $filePath
+        }
+        AfterEach {
+            $env:AZURE_ENV_NAME = $previousName
+            $env:AZD_PIM_STATE_PATH = $null
+            Remove-Module -ModuleInfo $commonModule -Force
+        }
+
+        It 'blocks ordinary Save while the native root lock is held' {
+            $result = & $entry $request $reader $confirm
+            $result.outcome | Should -BeExactly 'ownershipRecorded'
+            $request.expectedStateSha256 = $result.receipt.stateSha256
+            $state = Get-AzdPimState
+            $state.contexts = @{ changed = $true }
+            $lock = [AzdPim.Checkpoint]::new($project, $environment, $request.expectedStateSha256)
+            try {
+                $null = $lock.Read()
+                { Save-AzdPimState -State $state } | Should -Throw
+                Get-StateHash | Should -BeExactly $request.expectedStateSha256
+                [int][IO.File]::GetUnixFileMode($filePath) | Should -Be 0x180
+                $null = $lock.Read()
+            } finally { $lock.Dispose() }
+        }
+
+        It 'keeps an adopted checkpoint private and readable after ordinary Save' {
+            $result = & $entry $request $reader $confirm
+            $result.outcome | Should -BeExactly 'ownershipRecorded'
+            $state = Get-AzdPimState
+            $state.contexts = @{ changed = $true }
+            Save-AzdPimState -State $state
+            [Convert]::ToString([int][IO.File]::GetUnixFileMode($filePath), 8) | Should -BeExactly '600'
+            (Get-AzdPimState).contexts.changed | Should -BeTrue
+            $request.expectedStateSha256 = Get-StateHash
+            $lock = [AzdPim.Checkpoint]::new($project, $environment, $request.expectedStateSha256)
+            try { $null = $lock.Read() } finally { $lock.Dispose() }
+        }
+
+        It 'excludes standalone <_> writers before adoption, even without an ownership marker' -ForEach 'absent','existing','override','alias' {
+            $scenario = $_
+            if ($scenario -ne 'absent') { Set-ExistingState }
+            $lock = Open-AzdPimCheckpoint $request
+            try {
+                if ($scenario -eq 'override') { $env:AZD_PIM_STATE_PATH = $filePath }
+                if ($scenario -eq 'alias') {
+                    $aliasPath = Join-Path $project "alias-$environment"
+                    $null = [IO.Directory]::CreateSymbolicLink($aliasPath, $folder)
+                    $env:AZD_PIM_STATE_PATH = Join-Path $aliasPath 'azd-pim-state.json'
+                }
+                { Save-AzdPimState -State @{ tenantId = $request.tenantId } } | Should -Throw
+                Get-StateHash | Should -BeExactly $request.expectedStateSha256
+            } finally { $lock.Dispose() }
+        }
+
+        It 'rejects a competing ordinary process and permits it after the native lock is released' {
+            $result = & $entry $request $reader $confirm
+            $result.outcome | Should -BeExactly 'ownershipRecorded'
+            $command = @'
+$ErrorActionPreference = 'Stop'
+Import-Module ./scripts/AzdPim.Common.psm1 -Force
+$state = Get-AzdPimState
+$state.contexts = @{ competing = $true }
+try { Save-AzdPimState -State $state } catch { exit 23 }
+exit 0
+'@
+            $start = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+            $start.WorkingDirectory = $project
+            $start.Arguments = '-NoProfile -NonInteractive -EncodedCommand ' +
+                [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+            $lock = [AzdPim.Checkpoint]::new($project, $environment, $result.receipt.stateSha256)
+            try {
+                $child = [Diagnostics.Process]::Start($start)
+                $child.WaitForExit(20000) | Should -BeTrue
+                $child.ExitCode | Should -Be 23
+                Get-StateHash | Should -BeExactly $result.receipt.stateSha256
+            } finally {
+                $lock.Dispose()
+                $child.Dispose()
+            }
+            $child = [Diagnostics.Process]::Start($start)
+            try {
+                $child.WaitForExit(20000) | Should -BeTrue
+                $child.ExitCode | Should -Be 0
+            } finally { $child.Dispose() }
+            (Get-AzdPimState).contexts.competing | Should -BeTrue
+            [int][IO.File]::GetUnixFileMode($filePath) | Should -Be 0x180
+        }
+
+        It 'creates private first-save directories for an ordinary environment' {
+            $env:AZURE_ENV_NAME = "first-$environment"
+            Save-AzdPimState -State @{ tenantId = $request.tenantId; contexts = @{} }
+            (Get-AzdPimState).tenantId | Should -BeExactly $request.tenantId
+            [int][IO.File]::GetUnixFileMode((Get-AzdPimStatePath)) | Should -Be 0x180
+            [int][IO.File]::GetUnixFileMode((Split-Path -Parent (Get-AzdPimStatePath))) | Should -Be 0x1c0
+        }
+
+        It 'upgrades a legacy readable checkpoint to a private replacement before native adoption' {
+            Set-ExistingState
+            [IO.File]::SetUnixFileMode($filePath, 0x1a0)
+            Save-AzdPimState -State (Get-AzdPimState)
+            [int][IO.File]::GetUnixFileMode($filePath) | Should -Be 0x180
+            $request.expectedStateSha256 = Get-StateHash
+            (& $entry $request $reader $confirm).outcome | Should -BeExactly 'ownershipRecorded'
+        }
+
+        It 'refuses an unsafe or stale standalone save (<_>) without fallback' -ForEach 'directory','file','stale','owner','redirect' {
+            $scenario = $_
+            $result = & $entry $request $reader $confirm
+            $result.outcome | Should -BeExactly 'ownershipRecorded'
+            $state = Get-AzdPimState
+            switch ($scenario) {
+                directory { [IO.File]::SetUnixFileMode($folder, 0x1e8) }
+                file { [IO.File]::SetUnixFileMode($filePath, 0x1a0) }
+                stale { $state = @{ tenantId = $request.tenantId } }
+                owner { $state.optionalResources.sessionRevocation.application.clientId = $other }
+                redirect { $env:AZD_PIM_STATE_PATH = "$project/.azure/unapproved/azd-pim-state.json" }
+            }
+            { Save-AzdPimState -State $state } | Should -Throw
+            Get-StateHash | Should -BeExactly $result.receipt.stateSha256
+            Test-Path "$project/.azure/unapproved" | Should -BeFalse
+            Get-ChildItem -LiteralPath $folder -Force -Filter '*.tmp' | Should -BeNullOrEmpty
+        }
+
+        It 'rejects already ambiguous timestamps before reading evidence' {
+            Set-ExistingState
+            $original = Get-Content $filePath -Raw
+            $ambiguous = '{"UpdatedAt":"one","updatedAt":"two",' + $original.Substring(1)
+            Set-Content -LiteralPath $filePath -Value $ambiguous
+            $request.expectedStateSha256 = Get-StateHash
+            Assert-Refused
+            $calls.read | Should -Be 0
+        }
+
+        It 'rejects an unreadable final serialization before writing any stage' {
+            $lock = Open-AzdPimCheckpoint $request
+            try {
+                $invalid = [Text.Encoding]::UTF8.GetBytes('{"Name":1,"name":2}')
+                $digest = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($invalid))
+                {
+                    Save-AzdPimState -Transaction $lock -AdoptionBytes $invalid -Intended $digest -ExpiresAt ([DateTimeOffset]::MaxValue)
+                } | Should -Throw
+                Get-ChildItem $folder -Force | Should -BeNullOrEmpty
+                $lock.ReplacementAttempted | Should -BeFalse
+            } finally { $lock.Dispose() }
+        }
+
+        It 'can read the confirmed checkpoint after adopting a state with UpdatedAt' {
+            Set-ExistingState
+            $source = Get-AzdPimState
+            $source | Add-Member NoteProperty UpdatedAt '2022-03-01T00:00:00Z'
+            $source | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $filePath
+            $request.expectedStateSha256 = Get-StateHash
+            (Get-AzdPimState).UpdatedAt | Should -Not -BeNullOrEmpty
+            $result = & $entry $request $reader $confirm
+            $result.outcome | Should -BeExactly 'ownershipRecorded'
+            $result.receipt.stateSha256 | Should -BeExactly (Get-StateHash)
+            $saved = Get-AzdPimState
+            $saved.optionalResources.sessionRevocation.application.ownershipSource | Should -BeExactly 'explicitAdoption'
+            @($saved.PSObject.Properties.Name -eq 'updatedAt') | Should -BeExactly @('updatedAt')
+            $saved.updatedAt | Should -Be $saved.optionalResources.sessionRevocation.application.recordedAt
+        }
+    }
+
     It 'persists just explicit application ownership and verifies the exact receipt (existing = <_>)' -ForEach $false,$true {
         if ($_) { Set-ExistingState }
         $result = & $entry -Decision $request -ReadEvidence $reader -Recheck $confirm

@@ -83,6 +83,11 @@ function Get-OwnershipState {
     }
     if ('application' -in $parent.get_Keys()) { throw 'Application ownership already recorded.' }
     $now = [DateTimeOffset]::UtcNow.ToString('o')
+    # JsonObject is case-sensitive. The ordinary PowerShell reader is not.
+    # Input validation has already rejected ambiguous pairs of property names.
+    foreach ($key in @($state.get_Keys())) {
+        if ($key -ieq 'updatedAt' -and $key -cne 'updatedAt') { $null = $state.Remove($key) }
+    }
     $state['updatedAt'] = [JsonValue]::Create($now)
     $parent['application'] = [JsonNode]::Parse((@{
         objectId = $approval.objectId

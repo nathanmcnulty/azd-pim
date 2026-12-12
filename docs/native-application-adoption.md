@@ -23,6 +23,14 @@ The offline implementation supports Linux x64 with local filesystem locking, sta
 
 The producer verifies the prior digest and expiry before staging. It creates an exclusive sibling at mode 0600, checks its owner, type, link count and mode before writing, flushes, and verifies the staged inode and digest before atomic rename. Creation requires a still-absent destination. It flushes the parent directory and verifies the destination inode, permissions and digest under the lock.
 
+## Standalone writes and migration
+
+On Linux x64, ordinary saves to `.azure/<environment>/azd-pim-state.json` use the same project lock and private replacement protocol. The destination determines this, including when `AZD_PIM_STATE_PATH` resolves to that path. The writer locks before inspecting the current bytes, including first save and pre-adoption migration, and releases after confirming the new file. Busy locks and failed checks stop the save. There is no retry through the ordinary temporary-file path.
+
+For an unadopted standalone environment, the writer can create missing environment directories and migrate a user-owned, single-link legacy file with group or other read bits to mode 0600. This does not grant adoption. An explicit record requires native directory and file protections. An ordinary save must retain the same tenant, application IDs, identifier URI and explicit ownership source. A stale standalone save cannot remove the recorded adoption. Unmanaged custom paths and ordinary saves on other platforms remain supported. Those paths reject explicit ownership.
+
+A single case variant of the top-level timestamp, such as `UpdatedAt`, becomes `updatedAt` during adoption. The value equals the application's `recordedAt`. Existing ambiguous keys fail before evidence collection. The writer parses the completed JSON bytes with the ordinary PowerShell state reader before staging. Only an exact readback can produce a receipt.
+
 ## Private result
 
 The result always has `outcome`. Only success includes `receipt`. Never automatically replay a decision.
