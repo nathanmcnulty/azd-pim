@@ -7,26 +7,45 @@ and appends the adapter to a disposable copy of Common. The existing adoption
 script, serializers, application checks and receipt rules run against synthetic
 evidence. There is no GUI bridge, deployment, remote call or activation switch.
 
-## Run on an isolated Windows host
+## Reviewed, isolated Windows invocation
 
-Use native x64 PowerShell 7.6 and preinstalled Pester 6.2.0 on Windows build
-19041 or later. Start a fresh process with a private empty scratch directory on
-fixed local NTFS for `TMP`, `TEMP` and `TMPDIR`. Use the exact long directory
-names, drive letter in uppercase and a path under a trusted user profile.
-Use a disposable checkout. From its root run
+Run only after a separate review of the exact candidate and trusted validation
+code. This repository does not schedule a job. Use a disposable Windows x64
+runner (build 19041 or newer), a read-only checkout with no persisted credentials,
+a timeout and an offline test phase. Preselect independently verified Windows
+x64 PowerShell **7.6.6**, Pester **6.2.0** and Git. The runner must already be
+able to create symbolic links, assign the local Administrators group as the owner
+of a disposable file and set fixture ACLs. The command checks the administrator
+token and never elevates or changes policy. No Azure tools or authentication
+are needed.
+
+Checkout the reviewed commit without line-ending conversion, including the
+fixture sources. Use a private, empty, long-name scratch directory on fixed
+local NTFS under a trusted user profile outside the checkout. Its current-user
+owner must have one protected inheritable full-control allow rule for objects
+and containers. Use a canonical uppercase drive letter, no trailing slash and
+no redirects. Supply that exact directory as `TMP`, `TEMP` and `TMPDIR` **before**
+starting a fresh process. The supervisor must set `REVIEWED_COMMIT` to the
+approved 40-character commit independently of the checkout. From its root run
 
 ```powershell
-Import-Module Pester -RequiredVersion 6.2.0 -ErrorAction Stop
-Invoke-Pester -Path ./tests/AzdPim.WindowsCheckpoint.Tests.ps1,./tests/AzdPim.Adoption.Tests.ps1 -Output Detailed -CI
+pwsh -NoLogo -NoProfile -NonInteractive -File ./tests/windows-checkpoint/Test-WindowsCheckpoint.ps1 -ExpectedCommit $env:REVIEWED_COMMIT
+if ($LASTEXITCODE -ne 0) { throw 'Windows fixture qualification failed.' }
 ```
 
-Retain the detailed output, XML, commit, OS build, filesystem, PowerShell and
-Pester versions. Check each native case actually ran, including symbolic link
-refusal. Missing symbolic link privilege leaves that case unqualified. The
-second test file should still report refusal by the production Windows gate.
-The Linux suite reports the native fixture as skipped. Its portable checks cover
-compilation, signatures, managed layout, names, adapter override refusal and
-unsupported host rejection only.
+Require a newly generated `qualification-*` directory with `pester.log`,
+`results.xml` and `receipt.json`. Retain the command output and these three files
+together. The command checks exact source bytes and a clean checkout before
+and after testing. The success receipt identifies the source tree, file hashes,
+runtime, filesystem, symlink probe, per-case outcomes and evidence hashes.
+It qualifies only this fixture. No success receipt is issued on failure.
+
+The required inventory is 42 named passes in Pester 6.2.0, including 25 native
+cases, 16 portable cases and the existing production Windows refusal. There
+must be zero skips, missing cases, inconclusive cases, failures or unexecuted
+cases. The Linux repository gate continues to require zero skips and discovers
+only applicable tests. Linux compilation, case-name checks and synthetic result
+accounting provide no evidence of Windows native behavior.
 
 ## Candidate assumptions to verify
 
@@ -47,7 +66,7 @@ unsupported host rejection only.
   [relative native open](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile)
   and rejects reparse points. It rechecks retained handles and named identities.
 * Ancestor owners must be the current user, SYSTEM, Administrators or TrustedInstaller.
-  Untrusted principals cannot have delete, delete-child, write-attributes, owner or DACL control
+  Untrusted principals cannot have delete, delete-child, owner or DACL control
   there. From the project down, the managed directories, prior state and stage
   must each have the current owner SID and a protected DACL with exactly one
   explicit, non-inheriting full-control allow ACE for that SID. The
@@ -64,9 +83,7 @@ unsupported host rejection only.
 * Refusal returns `declined`. A pre-rename error returns `failedBeforeCommit`.
   After the rename attempt, errors return `commitUncertain` even if read-only
   reconciliation succeeds. There is no replay. Only exact confirmation returns
-  `ownershipRecorded` with a receipt. Cleanup targets the staged handle only
-  before a rename attempt. An uncertain failure can leave a private stage for
-  independent inspection. Never delete a possible destination or retry automatically.
+  `ownershipRecorded` with a receipt. Cleanup targets the staged handle only.
   The fault cases alter only disposable module copies and synthetic bytes.
 
 ## Limits before any integration
@@ -81,3 +98,25 @@ rename with an open prior handle, cleanup, fault classification and host locking
 have been demonstrated together. A failing probe or unavailable primitive must
 stop the operation. The GUI must independently qualify its Windows path,
 readback and recovery. The approved Linux pin is unchanged.
+
+## Other validation boundaries
+
+The native tests use a child process for contention during recheck, staging and
+readback. Separate termination tests kill only their own helper after staging
+or replacement. These inspect the remaining objects under a newly acquired
+lock. They do not simulate power loss or GUI recovery. On pre-attempt cleanup
+failure inspect the fixture transaction's `CleanupFailed` flag and the private
+directory while holding exclusion. A failed disposition can leave a private
+stage. The flag reports a detected error and cannot guarantee deletion after
+all handles close. No cleanup detail enters the adoption result.
+
+A separate disposable environment would be needed to exercise substituted
+drives, non-NTFS volumes and other unsupported storage. They are refused by
+source checks and are outside the required inventory. No drive mappings or
+filesystems are created by this suite. Production Windows standalone saves
+retain their existing fallback for eligible state. The adapter alone coordinates
+all fixture writers. Qualify all managed writers and the real GUI outer lock
+before any integration decision.
+
+This standalone repair precedes the separate serialized-size correction. Its
+qualification result cannot be used to qualify a later integrated payload.

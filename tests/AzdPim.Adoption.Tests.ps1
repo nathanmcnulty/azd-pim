@@ -41,7 +41,8 @@ AfterAll {
         Remove-Module -Force
 }
 
-Describe 'Bounded explicit application adoption' -Skip:(-not $IsLinux) {
+if ($IsLinux) {
+Describe 'Bounded explicit application adoption' {
     BeforeEach {
         $environment = 'fixture-' + [guid]::NewGuid().ToString('N')
         $project = Join-Path $TestDrive 'project'
@@ -467,6 +468,8 @@ exit 0
         (& $entry $request $reader $confirm).outcome | Should -BeExactly 'failedBeforeCommit'
         Get-Content $filePath | Should -BeExactly 'other writer'
     }
+}
+
 }
 
 if ($IsWindows) {

@@ -91,6 +91,9 @@ public sealed class WindowsCheckpoint : IDisposable
     SafeFileHandle project, directory, prior, stage;
     string stageName, intended;
     bool renamed;
+    // Diagnostic on the fixture object only. Never attach paths or cleanup
+    // details to the adoption receipt or change the bounded outcome.
+    public bool CleanupFailed { get; private set; }
     public bool ReplacementAttempted { get; private set; }
     public string Expected { get; private set; }
 
@@ -449,13 +452,14 @@ public sealed class WindowsCheckpoint : IDisposable
                     try
                     {
                         Marshal.WriteByte(flag, 1);
-                        NtSetInformationFile(stage, out _, flag, 1, FileDispositionInformation);
+                        uint status = NtSetInformationFile(stage, out var io, flag, 1, FileDispositionInformation);
+                        CleanupFailed = status != 0 || (io.Status.ToInt64() & 0xffffffffL) != 0;
                     }
                     finally { Marshal.FreeHGlobal(flag); }
                 }
             }
         }
-        catch { /* Do not hide the transaction outcome. */ }
+        catch { CleanupFailed = true; }
         finally
         {
             stage?.Dispose();
