@@ -1,34 +1,36 @@
 # Releasing azd-pim
 
-Releases are immutable snapshots of commits already merged to `main`. A manual workflow dispatch from protected `main` validates the commit, builds deterministic source and deployment ZIP archives, generates an SPDX JSON software bill of materials for the Node.js polling Function, writes SHA-256 checksums, and passes the validated candidate to a separate publisher. The publisher is gated by the protected `release` GitHub Environment, creates and verifies an annotated tag for the exact validated commit, creates GitHub build-provenance attestations, and publishes the files in a GitHub Release.
+Release source is a GitHub-verified signed annotated version tag on the reviewed current `main` commit. The active version-tag ruleset must block updates and deletion. Verify the ruleset and authorized signer before any release.
 
-The deployment archive contains the azd template, scripts, infrastructure, contracts, documentation, and optional Function source. It excludes repository-only workflow and test files. The source archive contains every file tracked in the tagged commit. Rebuilding either archive from the same commit and version produces the same bytes.
+The workflow runs the same repository checks and builds deterministic source and deployment ZIP archives, an SPDX JSON SBOM for the polling Function, release metadata, and SHA-256 checksums. A future version-tag push builds and attests these assets. A manual run on protected `main` with `publish` disabled provides a read-only preview. Preview assets carry no attestations and cannot reach the publisher.
+
+The deployment ZIP contains the azd template, scripts, infrastructure, contracts, documentation, and optional Function source. It excludes workflows and tests. The source ZIP is the deterministic Git archive of the tagged commit. The publisher rechecks the exact tag object after approval, checks the same-run artifact ID, recomputes checksums, compares both ZIPs with fresh archives of the tagged commit, and verifies provenance for every file before publishing.
 
 ## Release checklist
 
-1. Confirm the intended commit is merged to `main` and all required hosted checks succeeded.
-2. Run `./scripts/Test-Repository.ps1` locally without tenant access.
-3. Review user-visible changes, deployment safety, component lock versions, and `SECURITY.md` support language.
-4. Choose a semantic version. Use a prerelease suffix until the documented live validation boundary has been completed. Prerelease versions are published with GitHub's prerelease flag and never selected as the latest release.
-5. Build and inspect the candidate artifacts locally:
+1. Confirm the release commit is the current tip of `main` and has passed all required hosted checks.
+2. Run `./scripts/Test-Repository.ps1` offline and inspect a local candidate built with `./scripts/New-ReleaseArtifacts.ps1 -Version v1.0.1-rc.1`.
+3. Review the deployment boundary, component locks, and support policy. Use a prerelease while live validation is outstanding. Prereleases are excluded from GitHub's latest-release selection.
+4. Have the authorized signer create a new signed annotated version tag for the reviewed commit and verify that GitHub recognizes the signature. Confirm the protected version namespace and use a new version if the intended one is already taken.
+5. After the tag-triggered build succeeds, manually run **Release azd-pim** on that exact tag with the matching version and `publish` enabled. Approve the `release` environment only after confirming the intended commit, tag object and assets. The environment must separately admit the selected tag.
+6. Verify the published assets, checksums, SBOM, provenance, and tag before announcing the release.
 
-   ```powershell
-   ./scripts/New-ReleaseArtifacts.ps1 -Version v1.0.0-rc.1
-   ```
+The release workflow uses GitHub and local validation. The PIM-002 commercial-lab qualification and the separate native issue #21 hold retain their existing approval boundaries.
 
-6. In GitHub Actions, select **Release azd-pim**, choose the protected `main` branch, and enter the reviewed version. Approve the `release` Environment only after confirming the run identifies the intended commit and version.
-7. Verify the release artifacts, checksums, SBOM, provenance, and exact annotated tag before announcing the release.
+## Historical v1.0.0
 
-The workflow rejects non-`main` dispatches and malformed versions. Its build job has read-only repository access and disables checkout credential persistence. Only the environment-gated publisher receives tag, attestation, and release permissions. It never signs in to Azure or Microsoft Graph and never reads or modifies a tenant. Commercial-lab validation remains a separate, explicitly authorized activity.
+The published `refs/tags/v1.0.0` is the original unsigned annotated object `b4d80d75cb05a1f62e574e462465cf6cdffbf52a`, pointing to `8b6d957a51d2f7df64b2d940d89bd2bf24bc049c`. Its original release and assets remain available. Preserve the ref, tag object, and release as published. The signed-tag workflow applies to future releases.
 
-Consumers can verify downloaded files with `Get-FileHash -Algorithm SHA256` and compare the result with `SHA256SUMS`. GitHub CLI users should also constrain provenance verification to this repository, workflow, protected source ref, and the release commit digest:
+## Provenance verification
+
+Obtain the version and commit from the verified signed tag. Check each downloaded file against `SHA256SUMS` where applicable and against its GitHub provenance. For example, with `$version`, `$commit`, and `$artifact` set:
 
 ```powershell
-gh attestation verify <artifact> `
+gh attestation verify $artifact `
   --repo nathanmcnulty/azd-pim `
-  --signer-workflow nathanmcnulty/azd-pim/.github/workflows/release.yml `
-  --source-ref refs/heads/main `
-  --source-digest <40-character-release-commit-sha> `
-  --signer-digest <40-character-release-commit-sha> `
+  --signer-workflow nathanmcnulty/azd-pim/.github/workflows/release-attestation.yml `
+  --source-ref "refs/tags/$version" `
+  --source-digest $commit `
+  --signer-digest $commit `
   --deny-self-hosted-runners
 ```
