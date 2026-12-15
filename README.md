@@ -76,7 +76,11 @@ azd env set AZD_PIM_MODE enforced
 azd up
 ```
 
-Use role **definition IDs**, not assignment IDs or display names. Until azd-gui supports trusted tenant-backed option providers, `scripts/Status.ps1` and the plan report provide the live role inventory needed to choose IDs. The GUI design is tracked in [azd-gui issue #41](https://github.com/nathanmcnulty/azd-gui/issues/41).
+Use role **definition IDs**, not assignment IDs or display names, for CLI/environment configuration. `scripts/Status.ps1` and the plan report provide the live role inventory for manual selection.
+
+The azd-gui read-only pilot workflow adds name search and individual role selection, including custom roles, through the existing owned Graph session. Review the Graph identity with an empty pilot, approve sign-in, refresh tenant roles, choose roles and policy settings, then review/sign in again to generate the complete read-only plan. Manual IDs remain available. Empty tiers are excluded; the GUI never expands an empty pilot to all roles. The picker combines complete v1.0 role metadata with the documented beta privilege-classification queries; unknown classification blocks selected-role planning. This beta dependency can change independently of the app.
+
+The GUI labels live/cached inventory with tenant and retrieval time, retains the last complete successful per-tenant list after failed refreshes, and leaves new roles unselected. It retains IDs and flags missing, disabled, renamed or reclassified selections for explicit review. A fresh complete role list is required before generation; cached/manual input cannot bypass unavailable classification. Full JSON retains current and proposed settings, fresh role metadata, ownership warnings and read-only process evidence. Existing-object preview proposes updates only; it establishes no ownership and applies nothing. This does not change CLI enforcement, notification/revocation deployment, or release packaging. See [the GUI workflow](https://github.com/nathanmcnulty/azd-gui#read-only-pim-pilot-planning) and [role-provider tracking](https://github.com/nathanmcnulty/azd-gui/issues/155).
 
 ## Configuration
 
@@ -114,6 +118,14 @@ Use role **definition IDs**, not assignment IDs or display names. Until azd-gui 
 
 Context and policy display names are also configurable through `AZD_PIM_PRIVILEGED_CONTEXT_NAME`, `AZD_PIM_LESS_PRIVILEGED_CONTEXT_NAME`, `AZD_PIM_PRIVILEGED_CA_POLICY_NAME`, and `AZD_PIM_LESS_PRIVILEGED_CA_POLICY_NAME`.
 
+A pending Conditional Access policy POST is never retried merely because a later
+list has no matching policy. Graph may not expose a committed policy immediately.
+Keep the durable state and receipt and recheck later. One unique policy matching
+the complete recorded intent can be reconciled; if none appears, investigate the
+original write and audit evidence before manually reconciling state. A confirmed
+rejection also retains the intent for operator review. Do not remove pending state
+merely to get past the guard or enable display-name adoption to bypass it.
+
 ### Device controls
 
 `compliant` or `hybridJoined` is combined with the tier's authentication requirement using `AND`. `compliantOrHybrid` needs a companion policy because a single flat Conditional Access grant operator cannot express `MFA AND (compliant OR hybrid joined)`.
@@ -145,7 +157,7 @@ The scripts use Microsoft Graph PowerShell for every Graph request and Azure CLI
 
 The lifecycle hooks explicitly permit replacing a mismatched inherited Graph context because the expected account and tenant come from the selected Azure CLI user context. This avoids silently continuing as a different administrator. Optional permissions are not requested merely to avoid a possible future sign-in after configuration changes, so enabling a new optional workflow can require consent once on the next run. The plan fails on missing consent or directory roles rather than falling back to a weaker configuration.
 
-The vendored `graph-delegated-authentication` and `flex-scheduled-poller-host` components and their exact source revisions and SHA-256 hashes are recorded in `azd-components.lock.json`. Update them from `azd-reference`; do not edit managed files under `scripts/vendor` or `infra/vendor` locally.
+The vendored `graph-delegated-authentication` and `flex-scheduled-poller-host` components and their exact source revisions and SHA-256 hashes are recorded in `azd-components.lock.json`. See [Shared component updates](docs/component-updates.md) for reviewing proposed updates from `azd-reference`. Leave managed files under `scripts/vendor` and `infra/vendor` intact.
 
 The notification envelope and delivery-result v1 schemas are also pinned from `azd-reference`, but remain data contracts rather than a shared notification runtime. Polling normalization, safe administrator-facing route results, idempotency, and the separate Sentinel adapter boundary are documented in [`docs/notification-contracts.md`](docs/notification-contracts.md).
 
@@ -178,7 +190,7 @@ Two isolated alternatives are available:
 
 Both choices are consumption-based and disabled by default. Sentinel is usually the better fit when the audit data already exists in a workspace. Polling avoids workspace ingestion requirements and should remain inexpensive in low-volume tenants, but it requires the Function managed identity to hold `AuditLog.Read.All` and has polling-interval latency. Distributed delivery cannot guarantee exactly once across a crash between the Teams response and watermark write, so every card includes the stable audit event ID and downstream handling must remain idempotent.
 
-The polling Function uses the independently versioned `flex-scheduled-poller-host` component at 512 MB with a one-instance ceiling and no always-ready instances. PIM keeps its Graph query, watermark, Teams delivery, and notification behavior solution-owned. The Function emits safe route-level contract results for success, baseline suppression, deduplication, and failure. These results contain stable identifiers and environment metadata, but never normalized PII data, recipients, destinations, webhook credentials, rendered cards, or raw provider responses. Sentinel preserves the same event identity but remains a Common Alert Schema to Logic App adapter until a safe durable result sink exists.
+The polling Function uses the independently versioned `flex-scheduled-poller-host` component at 512 MB with a one-instance ceiling and no always-ready instances. PIM keeps its Graph query, watermark, Teams delivery, and notification behavior solution-owned. The Function emits safe route-level contract results for webhook acknowledgement, baseline suppression, deduplication, and failure. Use the [notification evidence and replay guide](docs/notification-contracts.md) to interpret those records and confirm recipient visibility. These results contain stable identifiers and environment metadata, but never normalized PII data, recipients, destinations, webhook credentials, rendered cards, or raw provider responses. Sentinel preserves the same event identity but remains a Common Alert Schema to Logic App adapter until a safe durable result sink exists.
 
 ### Revoke activator sessions
 
