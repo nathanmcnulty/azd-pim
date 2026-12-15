@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string] $RepositoryRoot,
     [Parameter(Mandatory)][string] $FixtureRoot,
-    [Parameter(Mandatory)][ValidateSet('pass', 'inconclusive')][string] $Case
+    [Parameter(Mandatory)][ValidateSet('pass', 'inconclusive')][string] $Case,
+    [Parameter(Mandatory)][version] $PesterVersion
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Path (Join-Path $FixtureRoot 'scripts'), (Join-Path $FixtureRoot 'tests') | Out-Null
@@ -41,7 +42,7 @@ function az { Invoke-FixtureNative -Tool az -Arguments $args }
 $succeeded = $false
 $failure = $null
 try {
-    & (Join-Path $FixtureRoot 'scripts/Test-Repository.ps1') -PesterVersion 6.2.0
+    & (Join-Path $FixtureRoot 'scripts/Test-Repository.ps1') -PesterVersion $PesterVersion
     $succeeded = $true
 }
 catch { $failure = $_.Exception.Message }
