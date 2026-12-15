@@ -46,19 +46,23 @@ Describe 'Release artifacts' {
             Should -Throw
     }
 
-    It 'keeps release publication behind protected main and the release environment' {
-        $workflow = Get-Content -LiteralPath (Join-Path $script:repositoryRoot '.github/workflows/release.yml') -Raw
+    It 'requires a verified tag and manual approval for publication' {
+        $workflow = Get-Content -LiteralPath (Join-Path $script:repositoryRoot '.github/workflows/release-attestation.yml') -Raw
 
         $workflow | Should -Match '(?m)^  workflow_dispatch:'
-        $workflow | Should -Not -Match '(?m)^\s+tags:'
-        # Get-Content -Raw preserves CRLF, so anchor the assertion before the optional carriage return.
-        # Four spaces are intentional: this is the publish job-level environment, not a step field.
+        $workflow | Should -Match '(?m)^    tags:'
         $workflow | Should -Match '(?m)^ {4}environment: release\r?$'
         $workflow | Should -Match 'persist-credentials: false'
         $workflow | Should -Match 'npm ci --ignore-scripts'
-        $workflow | Should -Not -Match '\$\{\{ github\.ref_name \}\}'
-        $workflow | Should -Match "GITHUB_REF -cne 'refs/heads/main'"
+        $workflow | Should -Match 'inputs.publish && needs.build.outputs.tag_sha'
+        $workflow | Should -Match 'artifact-ids:'
+        $workflow | Should -Match 'actions/attest@[a-f0-9]{40}'
+        $workflow | Should -Match '--verify-tag'
         $workflow | Should -Match '--prerelease.*--latest=false'
+        $workflow | Should -Match '\.verification\.verified == true'
+        $workflow | Should -Match 'GITHUB_WORKFLOW_SHA'
+        $workflow | Should -Match 'EXPECTED_TAG_SHA'
+        $workflow | Should -Not -Match 'git tag|--method\s+POST'
     }
 
     It 'documents constrained provenance verification' {
@@ -66,8 +70,8 @@ Describe 'Release artifacts' {
 
         foreach ($requiredArgument in @(
             '--repo nathanmcnulty/azd-pim',
-            '--signer-workflow nathanmcnulty/azd-pim/.github/workflows/release.yml',
-            '--source-ref refs/heads/main',
+            '--signer-workflow nathanmcnulty/azd-pim/.github/workflows/release-attestation.yml',
+            '--source-ref "refs/tags/$version"',
             '--source-digest',
             '--signer-digest',
             '--deny-self-hosted-runners'

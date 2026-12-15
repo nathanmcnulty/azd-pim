@@ -17,7 +17,7 @@ Describe 'Supported PowerShell and Pester baseline' {
     }
 
     It 'qualifies and records Pester 6.2.0 in validation and release builds' {
-        foreach ($name in 'validate.yml', 'release.yml') {
+        foreach ($name in 'validate.yml', 'release-attestation.yml') {
             $workflow = Get-Content -LiteralPath (Join-Path $script:repositoryRoot ".github/workflows/$name") -Raw
             $workflow | Should -Match 'Install-Module Pester -RequiredVersion 6\.2\.0 -Force -Scope CurrentUser'
             $workflow | Should -Match 'Import-Module Pester -RequiredVersion 6\.2\.0 -Force -ErrorAction Stop'
