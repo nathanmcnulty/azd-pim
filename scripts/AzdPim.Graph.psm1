@@ -6,12 +6,29 @@ $script:GraphBaseBeta = 'https://graph.microsoft.com/beta'
 $script:AuthenticationContextRuleId = 'AuthenticationContext_EndUser_Assignment'
 $script:ReadPlanContext = $null
 $script:PilotContext = $null
+$script:LifecycleGraph = $null
+$script:LifecycleTenant = $null
+
+function Invoke-AzdPimWithLifecycleGraph {
+    param([string] $TenantId, [scriptblock] $Request, [scriptblock] $Action)
+    if ($script:LifecycleGraph -or $script:PilotContext -or $script:ReadPlanContext) {
+        throw 'An owned Graph boundary is already active.'
+    }
+    try {
+        $script:LifecycleGraph = $Request
+        $script:LifecycleTenant = $TenantId
+        & $Action
+    } finally {
+        $script:LifecycleGraph = $null
+        $script:LifecycleTenant = $null
+    }
+}
 
 function New-AzdPimOwnedPlan {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [object] $Configuration,
         [Parameter(Mandatory)] [object] $Context, [AllowNull()] [object] $State)
-    if ($script:PilotContext -or $script:ReadPlanContext) { throw 'An owned operation is already running.' }
+    if ($script:LifecycleGraph -or $script:PilotContext -or $script:ReadPlanContext) { throw 'An owned operation is already running.' }
     if ($Configuration.Mode -cne 'plan' -or $Configuration.PrivilegedRoleScope -cne 'selected' -or
         $Configuration.LessPrivilegedRoleScope -cne 'selected' -or $Configuration.NotificationMode -cne 'none' -or
         $Configuration.EnableSessionRevocation) { throw 'Only a selected-role core pilot is supported.' }
@@ -28,7 +45,7 @@ function Invoke-AzdPimOwnedApply {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [object] $Plan, [Parameter(Mandatory)] [object] $Context,
         [AllowNull()] [object] $ExistingState, [Parameter(Mandatory)] [scriptblock] $StateChanged)
-    if ($script:PilotContext -or $script:ReadPlanContext) { throw 'An owned operation is already running.' }
+    if ($script:LifecycleGraph -or $script:PilotContext -or $script:ReadPlanContext) { throw 'An owned operation is already running.' }
     if ($Plan.configuration.PrivilegedRoleScope -cne 'selected' -or $Plan.configuration.LessPrivilegedRoleScope -cne 'selected' -or
         $Plan.configuration.NotificationMode -cne 'none' -or $Plan.configuration.EnableSessionRevocation -or
         $Plan.tenantId -cne $Context.TenantId) { throw 'Only a tenant-bound selected-role core pilot is supported.' }
@@ -55,7 +72,7 @@ function New-AzdPimReadPlan {
         [Parameter(Mandatory)] [object] $ReadContext
     )
 
-    if ($null -ne $script:ReadPlanContext) {
+    if ($script:LifecycleGraph -or $null -ne $script:ReadPlanContext) {
         throw 'A read-only plan is already running in this module instance.'
     }
     if ($Configuration.Mode -cne 'plan' -or
@@ -89,6 +106,10 @@ function Invoke-AzdPimGraphRequest {
         [AllowNull()] [object] $Body,
         [switch] $AllowNotFound
     )
+
+    if ($script:LifecycleGraph) {
+        return & $script:LifecycleGraph $Method $Uri $Body $AllowNotFound.IsPresent
+    }
 
     # Reject writes outside the SDK retry path. A failed owned read must never
     # fall back to a cached Microsoft Graph PowerShell session.
@@ -184,6 +205,7 @@ function Get-AzdPimTenantId {
     [CmdletBinding()]
     param()
 
+    if ($script:LifecycleGraph) { return $script:LifecycleTenant }
     if ($null -ne $script:PilotContext) { return [string]$script:PilotContext.TenantId }
     if ($null -ne $script:ReadPlanContext) {
         return [string]$script:ReadPlanContext.TenantId
@@ -1242,6 +1264,7 @@ function Invoke-AzdPimApply {
 }
 
 Export-ModuleMember -Function @(
+    'Invoke-AzdPimWithLifecycleGraph',
     'New-AzdPimOwnedPlan',
     'Invoke-AzdPimOwnedApply',
     'New-AzdPimReadPlan',

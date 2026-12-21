@@ -22,7 +22,7 @@
       "evidenceState": "code",
       "evidence": [
         {
-          "sha256": "55b54b58aa7f11a278afcfe015bd41261cf3dc27e77569e8ebf869a03a138021",
+          "sha256": "6ddc0c9bcdce61ab912e0055aab3ba53f6a5a75d33ecc98ec561d3d6052b034a",
           "path": "scripts/AzdPim.Optional.psm1"
         },
         {

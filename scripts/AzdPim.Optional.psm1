@@ -1,6 +1,17 @@
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
 
+$script:LifecycleArm = $null
+
+function Invoke-AzdPimWithLifecycleArm {
+    param([scriptblock] $Request, [scriptblock] $Action)
+    if ($script:LifecycleArm) { throw 'An owned PIM boundary is already active.' }
+    try {
+        $script:LifecycleArm = $Request
+        & $Action
+    } finally { $script:LifecycleArm = $null }
+}
+
 $script:GraphV1 = 'https://graph.microsoft.com/v1.0'
 $script:GraphBeta = 'https://graph.microsoft.com/beta'
 $script:MicrosoftGraphAppId = '00000003-0000-0000-c000-000000000000'
@@ -29,6 +40,9 @@ function Invoke-AzdPimAzRest {
         [AllowNull()] [object] $Body
     )
 
+    if ($script:LifecycleArm) {
+        return & $script:LifecycleArm $Method $Uri $Body
+    }
     $accessToken = az account get-access-token --resource 'https://management.azure.com/' --query accessToken -o tsv
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($accessToken)) {
         throw 'Unable to acquire an Azure Resource Manager token from Azure CLI.'
@@ -218,6 +232,11 @@ function Resolve-AzdPimExtensionApplication {
 
     $sessionState = Get-AzdPimSessionRevocationState -State $State
     $recorded = Get-AzdPimObjectProperty -Object $sessionState -Name 'application'
+    if ($script:LifecycleArm -and $recorded -and
+        ($recorded.objectId -ine $env:AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID -or
+         $recorded.clientId -ine $env:AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID)) {
+        throw 'The state-owned application conflicts with the approved lifecycle application.'
+    }
     if ($recorded) {
         $objectId = [string](Get-AzdPimObjectProperty -Object $recorded -Name 'objectId')
         $clientId = [string](Get-AzdPimObjectProperty -Object $recorded -Name 'clientId')
@@ -635,6 +654,7 @@ function Initialize-AzdPimRevocationExtension {
 }
 
 Export-ModuleMember -Function @(
+    'Invoke-AzdPimWithLifecycleArm',
     'ConvertTo-AzdPimOAuthCallbackUrl',
     'Invoke-AzdPimAzRest',
     'Grant-AzdPimGraphApplicationPermission',

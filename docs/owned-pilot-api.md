@@ -20,3 +20,49 @@ The module clears its process-owned context in `finally`, including after errors
 A server-assigned policy ID may be lost after a successful POST. Recovery requires one unique same-name live policy whose entire writable body matches the recorded pending-create body. The pending body must also match the current desired configuration. `Test-AzdPimPendingPolicyMatches` is separate from the ordinary managed-property drift comparator: extra user/group/application targeting, locations, risk conditions, grants and session settings cannot silently establish ownership.
 
 Only explicitly enumerated response metadata and null/empty defaults shown in the [Microsoft Graph policy response example](https://learn.microsoft.com/en-us/graph/api/conditionalaccesspolicy-get?view=graph-rest-beta) are tolerated. The authentication-strength reference compares its ID; enumerated expanded descriptive response fields are metadata. Unknown fields, even null or empty, fail closed. This is intentionally conservative: reordered arrays, single-grant operator normalization, newly introduced Graph defaults and other response normalization may require manual review instead of automatic recovery. The comparator does not claim to prove which actor created an otherwise identical policy; the host must show its exact tenant, ID and properties for the administrator's fresh review before any further changes.
+
+## Native lifecycle transport
+
+The selected-role revocation lifecycle accepts an explicit in-process
+`-OwnedLifecycleTransport` object on `Pre-Provision.ps1` and
+`Post-Provision.Native.ps1`. The ordinary azd hooks continue to use their
+existing CLI flow. The native caller supplies the object from its verified
+worker and controls the private staging and checkpoint directories. An
+ordinary command-line argument or environment value cannot supply this object.
+
+The worker provides these methods.
+
+- `GetTarget()` returns the tenant, subscription, resource group, azd
+  environment, workflow name, target generation, operation ID and approval ID.
+  Postprovision also requires the exact deployment name and workflow principal.
+  The input map accepts selected role IDs, authentication profiles, device
+  requirements, and the approved existing application object and client IDs.
+- `GetDelegatedOperators()` returns separate Graph and ARM identity evidence.
+  The hook compares tenant, home account, tenant-local subject and public client
+  and checks the two audiences. The worker acquires and retains credentials.
+- `CheckAuthority(bindingJson, phase, action)` validates the current operation,
+  saved generation, scope and approval. Its postprovision deployment check
+  independently verifies the exact deployment and its workflow output. The
+  worker returns a literal Boolean and rechecks permission atomically when
+  dispatching each request.
+- `ApprovePlan(bindingJson, phase, planJson)` matches the exact reviewed
+  semantic plan, excluding its generated timestamp. Preprovision is read-only.
+  At postprovision the worker consumes the current apply approval before
+  authorizing any mutation. The approval binds the postprovision deployment and
+  workflow principal to the preprovision operation and generation.
+- `RequestGraph(method, uri, bodyJson, allowNotFound)` returns a bounded JSON
+  response, or null for an allowed not-found response. The worker enforces
+  method, route, target, request body and pagination allowlists for the approved
+  plan, disables redirects, and never retries an uncertain write.
+- `ReadWorkflow(bindingJson)`, `ReadManualCallback(bindingJson)`, and
+  `UpdateWorkflowOAuth(bindingJson, bodyJson)` act on the exact bound workflow.
+  The callback method projects the HTTPS URL with its API version alone. No
+  signature or credential enters the hook. The workflow update requires an
+  approved application phase.
+- `PersistOutput(bindingJson, name, value)` persists the approved revocation
+  outputs under the same reservation and returns a literal Boolean.
+
+The caller must supply a reviewed worker implementation and protect the project
+and checkpoint across both executions. GUI enrollment, live admission, and
+provider qualification remain separate. The native checkpoint currently
+requires Linux x64.
