@@ -364,6 +364,22 @@ function ConvertTo-AzdPimRuleTargetBody {
     }
 }
 
+function Test-AzdPimRecoveryTargetShape {
+    param([AllowNull()] [object] $Target)
+
+    foreach ($name in @('caller', 'level')) {
+        $value = Get-AzdPimStateProperty -Object $Target -Name $name -PreserveCollection
+        if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) { return $false }
+    }
+    foreach ($name in @('operations', 'inheritableSettings', 'enforcedSettings')) {
+        $values = Get-AzdPimStateProperty -Object $Target -Name $name -PreserveCollection
+        if ($values -isnot [array] -or @($values | Where-Object { $_ -isnot [string] -or [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+            return $false
+        }
+    }
+    return $Target.operations.Count -gt 0
+}
+
 function Test-AzdPimStringSetEqual {
     [CmdletBinding()]
     param(
@@ -1149,41 +1165,48 @@ function Invoke-AzdPimApply {
                 $activationError = $_
                 $restoreTarget = $activationMfa.existing
                 $restoreRules = $null
-                if ($removedActivationMfa) {
+                if ($removedActivationMfa -and -not $attemptedAttachment) {
                     $restoreRules = @($restoreTarget.enabledRules | ForEach-Object { [string]$_ })
-                } elseif ($attemptedAttachment -and $pendingMfaPhase -eq $true) {
-                    # A failed response can follow a successful attachment. Re-read
-                    # both rules before touching a prior invocation's MFA change.
+                } elseif ($attemptedAttachment -and ($removedActivationMfa -or $pendingMfaPhase -eq $true)) {
+                    # An attachment can commit before the client sees a failure.
+                    # Re-read both rules before restoring MFA after either attempt.
                     $uri = "$script:GraphBaseV1/policies/roleManagementPolicies/$($roleRule.policyId)/rules"
                     try {
                         $currentAuth = Invoke-AzdPimGraphRequest -Method GET -Uri "$uri/$script:AuthenticationContextRuleId"
                         $currentEnablement = Invoke-AzdPimGraphRequest -Method GET -Uri "$uri/Enablement_EndUser_Assignment"
                         $currentRules = Get-AzdPimStateProperty -Object $currentEnablement -Name 'enabledRules' -PreserveCollection
+                        foreach ($target in @($activationMfa.existing.target, $roleRule.existing.target, $currentEnablement.target, $currentAuth.target)) {
+                            if (-not (Test-AzdPimRecoveryTargetShape -Target $target)) {
+                                throw 'A rule has an invalid target shape.'
+                            }
+                        }
+                        $currentClaim = Get-AzdPimStateProperty -Object $currentAuth -Name 'claimValue' -PreserveCollection
+                        $expectedClaim = Get-AzdPimStateProperty -Object $roleRule.existing -Name 'claimValue' -PreserveCollection
+                        $expectedRules = if ($removedActivationMfa) { ,$activationMfa.desiredEnabledRules } else { ,$activationMfa.existing.enabledRules }
                         $expectedTarget = ConvertTo-AzdPimRuleTargetBody -Target $activationMfa.existing.target | ConvertTo-Json -Depth 10 -Compress
                         $liveTarget = ConvertTo-AzdPimRuleTargetBody -Target $currentEnablement.target | ConvertTo-Json -Depth 10 -Compress
                         $expectedAuthTarget = ConvertTo-AzdPimRuleTargetBody -Target $roleRule.existing.target | ConvertTo-Json -Depth 10 -Compress
                         $liveAuthTarget = ConvertTo-AzdPimRuleTargetBody -Target $currentAuth.target | ConvertTo-Json -Depth 10 -Compress
-                        if ($activationMfa.action -ne 'none' -or $null -eq $activationMfa.existing.target -or
-                            $null -eq $roleRule.existing.target -or
+                        # A changed disabled claim indicates drift too; null and
+                        # omission are equivalent, but an empty string is distinct.
+                        if (($null -ne $currentClaim -and $currentClaim -isnot [string]) -or
+                            ($null -ne $expectedClaim -and $expectedClaim -isnot [string]) -or $currentClaim -cne $expectedClaim -or
                             $currentAuth.id -cne $script:AuthenticationContextRuleId -or
                             $currentAuth.isEnabled -isnot [bool] -or $currentAuth.isEnabled -or
                             $currentEnablement.id -cne 'Enablement_EndUser_Assignment' -or
                             $currentRules -isnot [array] -or @($currentRules | Where-Object { $_ -isnot [string] -or [string]::IsNullOrWhiteSpace($_) }).Count -gt 0 -or
                             'MultiFactorAuthentication' -in $currentRules -or
-                            (ConvertTo-Json -InputObject $currentRules -Compress) -cne (ConvertTo-Json -InputObject $activationMfa.existing.enabledRules -Compress) -or
+                            (ConvertTo-Json -InputObject $currentRules -Compress) -cne (ConvertTo-Json -InputObject $expectedRules -Compress) -or
                             $liveTarget -cne $expectedTarget -or $liveAuthTarget -cne $expectedAuthTarget) {
                             throw 'The fresh rules do not establish a safe restoration.'
                         }
                         $restoreTarget = $currentEnablement
                         $restoreRules = @($currentRules) + 'MultiFactorAuthentication'
                     } catch {
-                        throw "PIM role update failed for '$($roleRule.role.displayName)'; prior legacy MFA restoration could not be verified. The pending intent was retained."
-                    }
-                    if (-not $PSCmdlet.ShouldProcess($roleRule.role.displayName, 'restore prior legacy PIM activation MFA')) {
-                        throw $activationError
+                        throw "PIM role update failed for '$($roleRule.role.displayName)'; legacy MFA restoration could not be verified. The pending intent was retained."
                     }
                 }
-                if ($null -ne $restoreRules) {
+                if ($null -ne $restoreRules -and $PSCmdlet.ShouldProcess($roleRule.role.displayName, 'restore legacy PIM activation MFA')) {
                     $restoreBody = @{
                         '@odata.type' = '#microsoft.graph.unifiedRoleManagementPolicyEnablementRule'
                         id = 'Enablement_EndUser_Assignment'

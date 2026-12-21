@@ -496,6 +496,8 @@ Describe 'deployment state preservation' {
         @{ scenario = 'enablement drift'; restore = $false }
         @{ scenario = 'malformed readback'; restore = $false }
         @{ scenario = 'target drift'; restore = $false }
+        @{ scenario = 'scalar operations'; restore = $false }
+        @{ scenario = 'disabled claim drift'; restore = $false }
         @{ scenario = 'restore rejected'; restore = $false }
     ) {
         $roleId = '11111111-1111-1111-1111-111111111111'
@@ -532,12 +534,15 @@ Describe 'deployment state preservation' {
             if ($Method -eq 'GET' -and $Uri -like '*/AuthenticationContext_EndUser_Assignment') {
                 $enabled = $script:scenario -eq 'attachment already applied'
                 if ($script:scenario -eq 'malformed readback') { $enabled = 'false' }
-                return [pscustomobject]@{ id = 'AuthenticationContext_EndUser_Assignment'; isEnabled = $enabled; target = $script:target }
+                $claim = if ($script:scenario -eq 'disabled claim drift') { 'c9' }
+                return [pscustomobject]@{ id = 'AuthenticationContext_EndUser_Assignment'; isEnabled = $enabled; claimValue = $claim; target = $script:target }
             }
             if ($Method -eq 'GET') {
                 $rules = if ($script:scenario -eq 'enablement drift') { 'Ticketing' } else { 'Justification' }
                 $target = if ($script:scenario -eq 'target drift') {
                     [pscustomobject]@{ caller = 'Admin'; operations = @('all'); level = 'Assignment'; inheritableSettings = @(); enforcedSettings = @() }
+                } elseif ($script:scenario -eq 'scalar operations') {
+                    [pscustomobject]@{ caller = 'EndUser'; operations = 'all'; level = 'Assignment'; inheritableSettings = @(); enforcedSettings = @() }
                 } else { $script:target }
                 return [pscustomobject]@{ id = 'Enablement_EndUser_Assignment'; enabledRules = @($rules); target = $target }
             }
@@ -592,8 +597,9 @@ Describe 'deployment state preservation' {
     }
 
     It 'records restored legacy MFA before rethrowing an attachment failure on a <attempt> apply' -ForEach @(
-        @{ attempt = 'fresh'; resume = $false }
-        @{ attempt = 'resumed'; resume = $true }
+        @{ attempt = 'fresh'; resume = $false; committed = $false }
+        @{ attempt = 'resumed'; resume = $true; committed = $false }
+        @{ attempt = 'fresh with ambiguous committed response'; resume = $false; committed = $true }
     ) {
         $roleId = '11111111-1111-1111-1111-111111111111'
         $script:checkpoints = @()
@@ -609,7 +615,15 @@ Describe 'deployment state preservation' {
                 lessPrivileged = [pscustomobject]@{ context = $null; conditionalAccessPolicies = @(); roleRules = @() }
             }
         }
+        $script:recoveryTarget = $plan.tiers.privileged.roleRules[0].existing.target
+        $script:attachmentCommitted = [bool]$committed
         Mock Invoke-AzdPimGraphRequest -ModuleName AzdPim.Graph {
+            if ($Method -eq 'GET' -and $Uri -like '*/AuthenticationContext_EndUser_Assignment') {
+                return [pscustomobject]@{ id = 'AuthenticationContext_EndUser_Assignment'; isEnabled = $script:attachmentCommitted; target = $script:recoveryTarget }
+            }
+            if ($Method -eq 'GET') {
+                return [pscustomobject]@{ id = 'Enablement_EndUser_Assignment'; enabledRules = @('Justification'); target = $script:recoveryTarget }
+            }
             if ($Uri -like '*/Enablement_EndUser_Assignment') { $script:enablementWrites++; return [pscustomobject]@{} }
             throw 'attachment failed'
         }
@@ -622,10 +636,13 @@ Describe 'deployment state preservation' {
                 }
             }
         }
-        { Invoke-AzdPimApply -Plan $plan -ExistingState $existingState -Confirm:$false -StateChanged { param($checkpoint) $script:checkpoints += ($checkpoint | ConvertTo-Json -Depth 100 | ConvertFrom-Json -DateKind String -Depth 100) } } | Should -Throw '*legacy MFA was restored*'
-        $script:enablementWrites | Should -Be 2
+        $message = if ($committed) { '*pending intent was retained*' } else { '*legacy MFA was restored*' }
+        { Invoke-AzdPimApply -Plan $plan -ExistingState $existingState -Confirm:$false -StateChanged { param($checkpoint) $script:checkpoints += ($checkpoint | ConvertTo-Json -Depth 100 | ConvertFrom-Json -DateKind String -Depth 100) } } | Should -Throw $message
+        Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Graph -Times 2 -Exactly -ParameterFilter { $Method -eq 'GET' }
+        $expectedWrites = if ($committed) { 1 } else { 2 }
+        $script:enablementWrites | Should -Be $expectedWrites
         $pending = $script:checkpoints[-1].pendingRoleRules.PSObject.Properties[$roleId].Value
-        $pending.legacyActivationMfaRemoved | Should -BeFalse
+        $pending.legacyActivationMfaRemoved | Should -Be $committed
         $pending.PSObject.Properties.Name | Should -Not -Contain 'existing'
         if ($resume) { $pending.recordedAt | Should -Be $existingState.pendingRoleRules.$roleId.recordedAt }
     }
@@ -645,7 +662,15 @@ Describe 'deployment state preservation' {
                 lessPrivileged = [pscustomobject]@{ context = $null; conditionalAccessPolicies = @(); roleRules = @() }
             }
         }
+        $script:recoveryTarget = $plan.tiers.privileged.roleRules[0].existing.target
+        $script:attachmentCommitted = $false
         Mock Invoke-AzdPimGraphRequest -ModuleName AzdPim.Graph {
+            if ($Method -eq 'GET' -and $Uri -like '*/AuthenticationContext_EndUser_Assignment') {
+                return [pscustomobject]@{ id = 'AuthenticationContext_EndUser_Assignment'; isEnabled = $script:attachmentCommitted; target = $script:recoveryTarget }
+            }
+            if ($Method -eq 'GET') {
+                return [pscustomobject]@{ id = 'Enablement_EndUser_Assignment'; enabledRules = @('Justification'); target = $script:recoveryTarget }
+            }
             if ($Uri -like '*/Enablement_EndUser_Assignment') { $script:enablementWrites++; return [pscustomobject]@{} }
             throw 'attachment failed'
         }
