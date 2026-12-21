@@ -415,8 +415,8 @@ Describe 'deployment state preservation' {
     }
 
     It 'rejects an invalid pending role <changed> before any Graph write' -ForEach @(
-        @{ changed = 'policy'; policyId = 'another-policy'; contextId = 'c5' }
-        @{ changed = 'context'; policyId = 'policy-id'; contextId = 'c7' }
+        @{ changed = 'policy'; policyId = 'another-policy'; contextId = 'c5'; key = $null; value = $null }
+        @{ changed = 'context'; policyId = 'policy-id'; contextId = 'c7'; key = $null; value = $null }
         @{ changed = 'policy array'; policyId = 'policy-id'; contextId = 'c5'; key = 'policyId'; value = @('policy-id') }
         @{ changed = 'context array'; policyId = 'policy-id'; contextId = 'c5'; key = 'desiredContextId'; value = @('c5') }
         @{ changed = 'phase string'; policyId = 'policy-id'; contextId = 'c5'; key = 'legacyActivationMfaRemoved'; value = 'false' }
