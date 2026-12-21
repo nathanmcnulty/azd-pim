@@ -1002,6 +1002,20 @@ function Invoke-AzdPimApply {
         }
     }
 
+    # Verify interrupted role writes against the live plan before changing any Graph resources.
+    if ($state.pendingRoleRules.Count -gt 0) {
+        foreach ($tierName in @('privileged', 'lessPrivileged')) {
+            foreach ($roleRule in @($Plan.tiers.$tierName.roleRules)) {
+                if (-not $state.pendingRoleRules.Contains($roleRule.role.id)) { continue }
+                $pending = $state.pendingRoleRules[$roleRule.role.id]
+                if ([string](Get-AzdPimStateProperty -Object $pending -Name 'policyId') -ne [string]$roleRule.policyId -or
+                    [string](Get-AzdPimStateProperty -Object $pending -Name 'desiredContextId') -ne [string]$roleRule.desiredContextId) {
+                    throw "Pending PIM role-rule intent for '$($roleRule.role.displayName)' does not match the exact live re-plan."
+                }
+            }
+        }
+    }
+
     foreach ($tierName in @('privileged', 'lessPrivileged')) {
         $tier = $Plan.tiers.$tierName
         if (-not $tier.context) { continue }
@@ -1063,15 +1077,23 @@ function Invoke-AzdPimApply {
         $tier = $Plan.tiers.$tierName
         foreach ($roleRule in @($tier.roleRules)) {
             $activationMfa = Get-AzdPimStateProperty -Object $roleRule -Name 'activationMfa'
+            $pendingRoleRule = if ($state.pendingRoleRules.Contains($roleRule.role.id)) { $state.pendingRoleRules[$roleRule.role.id] } else { $null }
             $removedActivationMfa = $false
             if ($activationMfa -and $activationMfa.action -eq 'remove' -and $roleRule.action -eq 'none') {
                 throw "Role '$($roleRule.role.displayName)' unexpectedly requires legacy MFA removal without an authentication-context update."
             }
-            if ($roleRule.action -ne 'none' -or ($activationMfa -and $activationMfa.action -eq 'remove')) {
+            if ($roleRule.action -ne 'none' -and -not $pendingRoleRule) {
                 $state.pendingRoleRules[$roleRule.role.id] = [ordered]@{
                     policyId = $roleRule.policyId; roleDisplayName = $roleRule.role.displayName; desiredContextId = $roleRule.desiredContextId; recordedAt = [DateTimeOffset]::UtcNow.ToString('o')
                 }
                 if ($StateChanged) { & $StateChanged ([pscustomobject]$state) }
+            } elseif ($roleRule.action -ne 'none' -and $pendingRoleRule -isnot [System.Collections.IDictionary]) {
+                # JSON-loaded pending entries may predate the legacy MFA phase property.
+                $entry = [ordered]@{}
+                foreach ($property in $pendingRoleRule.PSObject.Properties) {
+                    $entry[$property.Name] = $property.Value
+                }
+                $state.pendingRoleRules[$roleRule.role.id] = $entry
             }
             try {
             if ($activationMfa -and $activationMfa.action -eq 'remove') {
@@ -1090,19 +1112,13 @@ function Invoke-AzdPimApply {
             }
 
             if ($roleRule.action -eq 'none') {
-                $pendingRoleRule = if ($state.pendingRoleRules.Contains($roleRule.role.id)) { $state.pendingRoleRules[$roleRule.role.id] } else { $null }
                 if ($pendingRoleRule) {
-                    if ([string](Get-AzdPimStateProperty -Object $pendingRoleRule -Name 'policyId') -ne [string]$roleRule.policyId -or [string](Get-AzdPimStateProperty -Object $pendingRoleRule -Name 'desiredContextId') -ne [string]$roleRule.desiredContextId) {
-                        throw "Pending PIM role-rule intent for '$($roleRule.role.displayName)' does not match the exact live re-plan."
-                    }
                     $state.pendingRoleRules.Remove($roleRule.role.id)
                 }
-                if (-not $state.appliedRoleRules.Contains($roleRule.role.id)) {
+                if ($pendingRoleRule -or -not $state.appliedRoleRules.Contains($roleRule.role.id)) {
                     $pendingMfaPhase = Get-AzdPimStateProperty -Object $pendingRoleRule -Name 'legacyActivationMfaRemoved'
                     $state.appliedRoleRules[$roleRule.role.id] = [ordered]@{ policyId = $roleRule.policyId; roleDisplayName = $roleRule.role.displayName; desiredContextId = $roleRule.desiredContextId; removedLegacyActivationMfa = if ($pendingRoleRule -and $null -ne $pendingMfaPhase) { [bool]$pendingMfaPhase } elseif ($pendingRoleRule) { $null } else { $false }; recoveredPendingIntent = [bool]$pendingRoleRule; appliedAt = [DateTimeOffset]::UtcNow.ToString('o') }
                     if ($StateChanged) { & $StateChanged ([pscustomobject]$state) }
-                } elseif ($pendingRoleRule -and $StateChanged) {
-                    & $StateChanged ([pscustomobject]$state)
                 }
                 continue
             }
@@ -1140,7 +1156,10 @@ function Invoke-AzdPimApply {
                 }
                 throw $activationError
             }
-            $state.appliedRoleRules[$roleRule.role.id] = [ordered]@{ policyId = $roleRule.policyId; roleDisplayName = $roleRule.role.displayName; desiredContextId = $roleRule.desiredContextId; removedLegacyActivationMfa = $removedActivationMfa; appliedAt = [DateTimeOffset]::UtcNow.ToString('o') }
+            $recordedRemoval = if ($removedActivationMfa) { $true }
+                elseif ($pendingRoleRule) { Get-AzdPimStateProperty -Object $pendingRoleRule -Name 'legacyActivationMfaRemoved' }
+                else { $false }
+            $state.appliedRoleRules[$roleRule.role.id] = [ordered]@{ policyId = $roleRule.policyId; roleDisplayName = $roleRule.role.displayName; desiredContextId = $roleRule.desiredContextId; removedLegacyActivationMfa = $recordedRemoval; appliedAt = [DateTimeOffset]::UtcNow.ToString('o') }
             $state.pendingRoleRules.Remove($roleRule.role.id)
             if ($StateChanged) { & $StateChanged ([pscustomobject]$state) }
         }

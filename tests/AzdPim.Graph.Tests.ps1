@@ -388,9 +388,17 @@ Describe 'deployment state preservation' {
         $result.contexts.privileged.PSObject.Properties.Name | Should -Not -Contain 'pendingIntent'
     }
 
-    It 'clears a pending role-rule intent only after the exact live re-plan is already correct' {
+    It 'reconciles an exact live-correct role-rule intent with <history> applied history' -ForEach @(
+        @{ history = 'no'; hasApplied = $false }
+        @{ history = 'earlier'; hasApplied = $true }
+    ) {
         $roleId = '11111111-1111-1111-1111-111111111111'
         $state = [pscustomobject]@{ tenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'; contexts = [pscustomobject]@{}; conditionalAccessPolicies = [pscustomobject]@{}; appliedRoleRules = [pscustomobject]@{}; pendingRoleRules = [pscustomobject]@{ $roleId = [pscustomobject]@{ policyId = 'policy-id'; desiredContextId = 'c5'; legacyActivationMfaRemoved = $true } } }
+        if ($hasApplied) {
+            $state.appliedRoleRules = [pscustomobject]@{
+                $roleId = [pscustomobject]@{ policyId = 'policy-id'; desiredContextId = 'c5'; removedLegacyActivationMfa = $false }
+            }
+        }
         $plan = [pscustomobject]@{
             mode = 'enforced'; tenantId = $state.tenantId
             tiers = [pscustomobject]@{
@@ -404,6 +412,73 @@ Describe 'deployment state preservation' {
         $result.pendingRoleRules.Contains($roleId) | Should -BeFalse
         $result.appliedRoleRules[$roleId].recoveredPendingIntent | Should -BeTrue
         $result.appliedRoleRules[$roleId].removedLegacyActivationMfa | Should -BeTrue
+    }
+
+    It 'rejects a changed pending role <changed> before any Graph write' -ForEach @(
+        @{ changed = 'policy'; policyId = 'another-policy'; contextId = 'c5' }
+        @{ changed = 'context'; policyId = 'policy-id'; contextId = 'c7' }
+    ) {
+        $roleId = '11111111-1111-1111-1111-111111111111'
+        $state = [pscustomobject]@{
+            tenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+            pendingRoleRules = [pscustomobject]@{
+                $roleId = [pscustomobject]@{ policyId = 'policy-id'; desiredContextId = 'c5'; legacyActivationMfaRemoved = $true }
+            }
+        }
+        $plan = [pscustomobject]@{
+            mode = 'enforced'; tenantId = $state.tenantId
+            tiers = [pscustomobject]@{
+                privileged = [pscustomobject]@{
+                    context = [pscustomobject]@{ id = $contextId; displayName = 'Selected context'; action = 'create'; adopted = $false; existing = $null }
+                    conditionalAccessPolicies = @()
+                    roleRules = @([pscustomobject]@{
+                        role = [pscustomobject]@{ id = $roleId; displayName = 'Interrupted pilot role' }
+                        policyId = $policyId; desiredContextId = $contextId; action = 'update'
+                        existing = [pscustomobject]@{ target = [pscustomobject]@{ caller = 'EndUser'; operations = @('all'); level = 'Assignment'; inheritableSettings = @(); enforcedSettings = @() } }
+                    })
+                }
+                lessPrivileged = [pscustomobject]@{ context = $null; conditionalAccessPolicies = @(); roleRules = @() }
+            }
+        }
+        Mock Invoke-AzdPimGraphRequest -ModuleName AzdPim.Graph { [pscustomobject]@{} }
+
+        { Invoke-AzdPimApply -Plan $plan -ExistingState $state -Confirm:$false } |
+            Should -Throw '*does not match the exact live re-plan*'
+        Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Graph -Times 0 -Exactly
+        $state.pendingRoleRules.$roleId.legacyActivationMfaRemoved | Should -BeTrue
+    }
+
+    It 'keeps the recorded legacy MFA removal when the exact retry attaches the context' {
+        $roleId = '11111111-1111-1111-1111-111111111111'
+        $state = [pscustomobject]@{
+            tenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+            pendingRoleRules = [pscustomobject]@{
+                $roleId = [pscustomobject]@{ policyId = 'policy-id'; desiredContextId = 'c5'; legacyActivationMfaRemoved = $true }
+            }
+        }
+        $plan = [pscustomobject]@{
+            mode = 'enforced'; tenantId = $state.tenantId
+            tiers = [pscustomobject]@{
+                privileged = [pscustomobject]@{
+                    context = $null; conditionalAccessPolicies = @()
+                    roleRules = @([pscustomobject]@{
+                        role = [pscustomobject]@{ id = $roleId; displayName = 'Interrupted pilot role' }
+                        policyId = 'policy-id'; desiredContextId = 'c5'; action = 'update'
+                        existing = [pscustomobject]@{ target = [pscustomobject]@{ caller = 'EndUser'; operations = @('all'); level = 'Assignment'; inheritableSettings = @(); enforcedSettings = @() } }
+                        activationMfa = [pscustomobject]@{ action = 'none' }
+                    })
+                }
+                lessPrivileged = [pscustomobject]@{ context = $null; conditionalAccessPolicies = @(); roleRules = @() }
+            }
+        }
+        Mock Invoke-AzdPimGraphRequest -ModuleName AzdPim.Graph { [pscustomobject]@{} }
+
+        $result = Invoke-AzdPimApply -Plan $plan -ExistingState $state -Confirm:$false
+
+        $result.appliedRoleRules[$roleId].removedLegacyActivationMfa | Should -BeTrue
+        $result.pendingRoleRules.Contains($roleId) | Should -BeFalse
+        Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Graph -Times 1 -Exactly -ParameterFilter { $Uri -like '*/AuthenticationContext_EndUser_Assignment' }
+        Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Graph -Times 0 -Exactly -ParameterFilter { $Uri -like '*/Enablement_EndUser_Assignment' }
     }
 
     It 'checkpoints the legacy-MFA removal phase before a crash can lose it' {
@@ -429,7 +504,10 @@ Describe 'deployment state preservation' {
         $script:checkpoints[2].pendingRoleRules.PSObject.Properties[$roleId].Value.legacyActivationMfaRemoved | Should -BeFalse
     }
 
-    It 'resets the legacy-MFA phase after successful restoration before rethrowing an attachment failure' {
+    It 'records restored legacy MFA before rethrowing an attachment failure on a <attempt> apply' -ForEach @(
+        @{ attempt = 'fresh'; resume = $false }
+        @{ attempt = 'resumed'; resume = $true }
+    ) {
         $roleId = '11111111-1111-1111-1111-111111111111'
         $script:checkpoints = @()
         $script:enablementWrites = 0
@@ -449,11 +527,20 @@ Describe 'deployment state preservation' {
             throw 'attachment failed'
         }
 
-        { Invoke-AzdPimApply -Plan $plan -ExistingState $null -Confirm:$false -StateChanged { param($checkpoint) $script:checkpoints += ($checkpoint | ConvertTo-Json -Depth 100 | ConvertFrom-Json -Depth 100) } } | Should -Throw '*legacy MFA was restored*'
+        $existingState = if ($resume) {
+            [pscustomobject]@{
+                tenantId = $plan.tenantId
+                pendingRoleRules = [pscustomobject]@{
+                    $roleId = [pscustomobject]@{ policyId = 'policy-id'; desiredContextId = 'c5'; recordedAt = '2026-12-21T11:00:00Z' }
+                }
+            }
+        }
+        { Invoke-AzdPimApply -Plan $plan -ExistingState $existingState -Confirm:$false -StateChanged { param($checkpoint) $script:checkpoints += ($checkpoint | ConvertTo-Json -Depth 100 | ConvertFrom-Json -DateKind String -Depth 100) } } | Should -Throw '*legacy MFA was restored*'
         $script:enablementWrites | Should -Be 2
-        $pending = $script:checkpoints[2].pendingRoleRules.PSObject.Properties[$roleId].Value
+        $pending = $script:checkpoints[-1].pendingRoleRules.PSObject.Properties[$roleId].Value
         $pending.legacyActivationMfaRemoved | Should -BeFalse
         $pending.PSObject.Properties.Name | Should -Not -Contain 'existing'
+        if ($resume) { $pending.recordedAt | Should -Be $existingState.pendingRoleRules.$roleId.recordedAt }
     }
 
     It 'reports a restored-state checkpoint failure without mislabeling it as Graph restoration failure' {
