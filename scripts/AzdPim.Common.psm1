@@ -1,6 +1,17 @@
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
 
+$script:LifecycleOutput = $null
+
+function Invoke-AzdPimWithLifecycleOutput {
+    param([scriptblock] $Request, [scriptblock] $Action)
+    if ($script:LifecycleOutput) { throw 'An owned PIM boundary is already active.' }
+    try {
+        $script:LifecycleOutput = $Request
+        & $Action
+    } finally { $script:LifecycleOutput = $null }
+}
+
 function Import-AzdEnvironment {
     [CmdletBinding()]
     param()
@@ -30,6 +41,10 @@ function Set-AzdEnvironmentValue {
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $Value
     )
 
+    if ($script:LifecycleOutput) {
+        & $script:LifecycleOutput $Name $Value
+        return
+    }
     azd env set $Name $Value | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Unable to set azd environment value '$Name'."
@@ -517,6 +532,7 @@ function Confirm-AzdPimAllRoleScopes {
 }
 
 Export-ModuleMember -Function @(
+    'Invoke-AzdPimWithLifecycleOutput',
     'Import-AzdEnvironment',
     'Set-AzdEnvironmentValue',
     'Get-AzdPimBoolean',
