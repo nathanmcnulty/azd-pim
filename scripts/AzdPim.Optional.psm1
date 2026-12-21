@@ -641,6 +641,7 @@ Export-ModuleMember -Function @(
     'Publish-AzdPimPollingFunction',
     'Resolve-AzdPimExtensionApplication',
     'Assert-AzdPimExtensionApplication',
+    'New-AzdPimWorkflowHostObservation',
     'Enable-AzdPimRevocationWorkflowOAuth',
     'Set-AzdPimRevocationCustomExtension',
     'New-AzdPimCustomExtensionRuleBody',
