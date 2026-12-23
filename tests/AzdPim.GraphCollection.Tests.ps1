@@ -73,7 +73,7 @@ Describe 'Standalone Graph collection paging' {
             'late scalar*' { 42 | Add-Member -NotePropertyName value -NotePropertyValue $record -PassThru }
         }
         $emitted = [Collections.Generic.List[object]]::new()
-        $failure = { Get-AzdPimRoleInventory | ForEach-Object { $emitted.Add($_) } } |
+        $failure = { Get-AzdPimGraphCollection -Uri $script:first | ForEach-Object { $emitted.Add($_) } } |
             Should -Throw '*invalid collection page*' -PassThru
         $failure.Exception.Message | Should -Not -Match 'synthetic-private-token'
         $emitted.Count | Should -Be 0
@@ -111,7 +111,10 @@ Describe 'Standalone Graph collection paging' {
 
     It 'sanitizes later-page request failures without returning a partial collection' {
         $script:pages[$script:first] = [pscustomobject]@{ value = @($script:privileged); '@odata.nextLink' = $script:second }
-        $failure = { Get-AzdPimGraphCollection -Uri $script:first } | Should -Throw '*collection request failed*' -PassThru
+        $emitted = [Collections.Generic.List[object]]::new()
+        $failure = { Get-AzdPimGraphCollection -Uri $script:first | ForEach-Object { $emitted.Add($_) } } |
+            Should -Throw '*collection request failed*' -PassThru
+        $emitted.Count | Should -Be 0
         $failure.Exception.Message | Should -Not -Match 'synthetic-private-token|https://'
         $script:requests.Count | Should -Be 2
     }
