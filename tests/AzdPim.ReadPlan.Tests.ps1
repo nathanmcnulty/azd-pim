@@ -182,7 +182,7 @@ Describe 'owned-reader plan boundary' {
 
     It 'does not retry or fall back when the owned reader fails' {
         $reader | Add-Member ScriptMethod ReadPimJson { param($Uri) $this.Calls.Add($Uri); throw 'Fixture cancellation' } -Force
-        { New-AzdPimReadPlan -Configuration $configuration -ReadContext $reader } | Should -Throw '*Fixture cancellation*'
+        { New-AzdPimReadPlan -Configuration $configuration -ReadContext $reader } | Should -Throw '*collection request failed on page 1*'
         $reader.Calls.Count | Should -Be 1
         InModuleScope AzdPim.Graph { $script:ReadPlanContext | Should -BeNullOrEmpty }
     }

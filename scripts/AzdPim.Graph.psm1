@@ -115,13 +115,13 @@ function Invoke-AzdPimGraphRequest {
     # fall back to a cached Microsoft Graph PowerShell session.
     if ($null -ne $script:PilotContext) {
         $json = if ($PSBoundParameters.ContainsKey('Body')) { $Body | ConvertTo-Json -Depth 100 -Compress } else { $null }
-        return ($script:PilotContext.RequestPimJson($Method, $Uri, $json) | ConvertFrom-Json -Depth 100 -ErrorAction Stop)
+        return ,($script:PilotContext.RequestPimJson($Method, $Uri, $json) | ConvertFrom-Json -NoEnumerate -Depth 100 -ErrorAction Stop)
     }
     if ($null -ne $script:ReadPlanContext) {
         if ($Method -cne 'GET' -or $PSBoundParameters.ContainsKey('Body')) {
             throw 'Writes and request bodies are forbidden in an owned-reader plan.'
         }
-        return ($script:ReadPlanContext.ReadPimJson($Uri) | ConvertFrom-Json -Depth 100 -ErrorAction Stop)
+        return ,($script:ReadPlanContext.ReadPimJson($Uri) | ConvertFrom-Json -NoEnumerate -Depth 100 -ErrorAction Stop)
     }
 
     $attempt = 0
@@ -188,15 +188,84 @@ function Get-AzdPimGraphCollection {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string] $Uri)
 
+    $collection = $null
+    [void][uri]::TryCreate($Uri, [UriKind]::Absolute, [ref]$collection)
     $items = [System.Collections.Generic.List[object]]::new()
+    $visited = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $next = $Uri
-    while (-not [string]::IsNullOrWhiteSpace($next)) {
-        $response = Invoke-AzdPimGraphRequest -Method GET -Uri $next
-        foreach ($item in @($response.value)) {
+    while ($null -ne $next) {
+        $pageUri = $null
+        if (-not [uri]::TryCreate($next, [UriKind]::Absolute, [ref]$pageUri) -or
+            $pageUri.Scheme -cne 'https' -or $pageUri.Host -ine 'graph.microsoft.com' -or
+            $pageUri.Port -ne 443 -or $pageUri.UserInfo -or $pageUri.Fragment -or
+            $null -eq $collection -or $pageUri.AbsolutePath -ine $collection.AbsolutePath) {
+            throw 'Microsoft Graph returned an invalid collection continuation or collection URL.'
+        }
+        if (-not $visited.Add($pageUri.AbsoluteUri)) {
+            throw 'Microsoft Graph returned a repeated collection continuation.'
+        }
+        if ($visited.Count -gt 100) {
+            throw 'Microsoft Graph exceeded the collection page limit (100).'
+        }
+
+        try {
+            # The provider's opaque query string is forwarded unchanged.
+            $response = Invoke-AzdPimGraphRequest -Method GET -Uri $next -ErrorAction Stop
+        } catch {
+            # SDK errors can include the request URL, continuation token, or body.
+            throw "Microsoft Graph collection request failed on page $($visited.Count)."
+        }
+
+        if ($response -is [System.Collections.IDictionary]) {
+            $values = $null
+            $hasNext = $false
+            $continuation = $null
+            foreach ($entry in $response.GetEnumerator()) {
+                switch ($entry.Key) {
+                    'error' {
+                        throw 'Microsoft Graph returned an invalid collection page containing an error.'
+                    }
+                    'value' { $values = $entry.Value }
+                    '@odata.nextLink' {
+                        $hasNext = $true
+                        $continuation = $entry.Value
+                    }
+                }
+            }
+        } elseif ($null -ne $response -and $response.PSObject.BaseObject.GetType() -eq [System.Management.Automation.PSCustomObject]) {
+            foreach ($property in $response.PSObject.Properties) {
+                if ($property.Name -ieq 'error') {
+                    throw 'Microsoft Graph returned an invalid collection page containing an error.'
+                }
+            }
+            $valueProperty = $response.PSObject.Properties['value']
+            $values = $null
+            if ($valueProperty) { $values = $valueProperty.Value }
+            $nextProperty = $response.PSObject.Properties['@odata.nextLink']
+            $hasNext = $null -ne $nextProperty
+            $continuation = if ($hasNext) { ,$nextProperty.Value } else { $null }
+        } else {
+            throw 'Microsoft Graph returned an invalid collection page.'
+        }
+        if ($values -isnot [System.Collections.IList]) {
+            throw 'Microsoft Graph returned an invalid collection page. The value must be an array.'
+        }
+        foreach ($item in $values) {
+            if ($item -isnot [System.Collections.IDictionary] -and
+                ($null -eq $item -or $item.PSObject.BaseObject.GetType() -ne [System.Management.Automation.PSCustomObject])) {
+                throw 'Microsoft Graph returned an invalid collection page. Each item must be an object.'
+            }
             $items.Add($item)
         }
-        $nextProperty = $response.PSObject.Properties['@odata.nextLink']
-        $next = if ($nextProperty) { [string]$nextProperty.Value } else { $null }
+
+        $next = $null
+        if ($hasNext) {
+            if ($continuation -isnot [string] -or [string]::IsNullOrWhiteSpace($continuation) -or
+                $continuation -match '[\s\p{Cc}\\]') {
+                throw 'Microsoft Graph returned an invalid collection continuation.'
+            }
+            $next = $continuation
+        }
     }
     return @($items)
 }
@@ -227,21 +296,33 @@ function Get-AzdPimRoleInventory {
     $privilegedUri = "$script:GraphBaseBeta/roleManagement/directory/roleDefinitions?`$filter=isPrivileged%20eq%20true"
     $lessPrivilegedUri = "$script:GraphBaseBeta/roleManagement/directory/roleDefinitions?`$filter=isPrivileged%20eq%20false"
     $roles = @(
-        @(Get-AzdPimGraphCollection -Uri $privilegedUri)
-        @(Get-AzdPimGraphCollection -Uri $lessPrivilegedUri)
+        foreach ($expectedPrivileged in @($true, $false)) {
+            $uri = if ($expectedPrivileged) { $privilegedUri } else { $lessPrivilegedUri }
+            foreach ($entry in @(Get-AzdPimGraphCollection -Uri $uri)) {
+                $role = if ($entry -is [System.Collections.IDictionary]) { [pscustomobject]$entry } else { $entry }
+                $roleIdProperty = $role.PSObject.Properties['id']
+                $roleNameProperty = $role.PSObject.Properties['displayName']
+                $classificationProperty = $role.PSObject.Properties['isPrivileged']
+                $id = ${roleIdProperty}?.Value
+                $name = ${roleNameProperty}?.Value
+                $classification = ${classificationProperty}?.Value
+                $roleId = [guid]::Empty
+                if ($id -isnot [string] -or -not [guid]::TryParseExact($id, 'D', [ref]$roleId) -or $roleId -eq [guid]::Empty -or
+                    $name -isnot [string] -or [string]::IsNullOrWhiteSpace($name) -or
+                    $classification -isnot [bool] -or $classification -ne $expectedPrivileged) {
+                    throw 'Microsoft Graph returned an invalid role definition or privilege classification.'
+                }
+                $role
+            }
+        }
     )
     if ($roles.Count -eq 0) {
         throw 'Microsoft Graph returned no Microsoft Entra role definitions.'
     }
 
-    $unknown = @($roles | Where-Object { $null -eq $_.isPrivileged })
-    if ($unknown.Count -gt 0) {
-        throw "Graph returned $($unknown.Count) role definitions without isPrivileged. Classification cannot safely continue."
-    }
-
     $duplicates = @($roles | Group-Object id | Where-Object Count -gt 1)
     if ($duplicates.Count -gt 0) {
-        throw "Graph returned duplicate role definition IDs: $($duplicates.Name -join ', ')."
+        throw 'Microsoft Graph returned duplicate role definition IDs.'
     }
 
     return @($roles | Select-Object id, displayName, description, isBuiltIn, isEnabled, isPrivileged | Sort-Object displayName, id)
