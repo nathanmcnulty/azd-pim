@@ -80,6 +80,23 @@ Describe 'Standalone Graph collection paging' {
         $script:requests.Count | Should -Be $PageNumber
     }
 
+    It 'rejects a late generic dictionary with duplicate <Field> fields without emitting earlier rows' -ForEach @(
+        @{ Field = 'value'; Key = 'Value' }
+        @{ Field = 'continuation'; Key = '@odata.NextLink' }
+    ) {
+        $script:pages[$script:first] = [pscustomobject]@{ value = @($script:privileged); '@odata.nextLink' = $script:second }
+        $duplicatePage = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+        $duplicatePage.Add('value', @($script:privileged))
+        $duplicatePage.Add('@odata.nextLink', $script:third)
+        $duplicatePage.Add($Key, $null)
+        $script:pages[$script:second] = $duplicatePage
+        $emitted = [Collections.Generic.List[object]]::new()
+        { Get-AzdPimGraphCollection -Uri $script:first | ForEach-Object { $emitted.Add($_) } } |
+            Should -Throw "*duplicate ${Field} fields*"
+        $emitted.Count | Should -Be 0
+        $script:requests.Count | Should -Be 2
+    }
+
     It 'rejects a <Kind> continuation before issuing a second request' -ForEach @(
         @{ Kind = 'null'; Link = $null }
         @{ Kind = 'blank'; Link = '' }

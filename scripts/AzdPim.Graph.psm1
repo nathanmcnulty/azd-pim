@@ -218,15 +218,22 @@ function Get-AzdPimGraphCollection {
 
         if ($response -is [System.Collections.IDictionary]) {
             $values = $null
+            $hasValue = $false
             $hasNext = $false
             $continuation = $null
             foreach ($entry in $response.GetEnumerator()) {
+                if ($entry.Key -isnot [string]) { continue }
                 switch ($entry.Key) {
                     'error' {
                         throw 'Microsoft Graph returned an invalid collection page containing an error.'
                     }
-                    'value' { $values = $entry.Value }
+                    'value' {
+                        if ($hasValue) { throw 'Microsoft Graph returned an invalid collection page with duplicate value fields.' }
+                        $hasValue = $true
+                        $values = $entry.Value
+                    }
                     '@odata.nextLink' {
+                        if ($hasNext) { throw 'Microsoft Graph returned an invalid collection page with duplicate continuation fields.' }
                         $hasNext = $true
                         $continuation = $entry.Value
                     }
