@@ -4,10 +4,10 @@ BeforeAll {
     $fixtureRoot = Join-Path $TestDrive 'producer'
     $fixtureScripts = Join-Path $fixtureRoot 'scripts'
     $fixtureModules = Join-Path $fixtureRoot 'modules'
-    $graphModule = Join-Path $fixtureModules 'Microsoft.Graph.Authentication/2.30.0'
+    $graphModule = Join-Path $fixtureModules 'Microsoft.Graph.Authentication/2.42.0'
     New-Item -ItemType Directory -Path $fixtureScripts,$graphModule,(Join-Path $fixtureRoot 'reports') -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $scripts 'Post-Provision.ps1'),(Join-Path $scripts 'Post-Provision.Native.ps1') -Destination $fixtureScripts
-    New-ModuleManifest -Path (Join-Path $graphModule 'Microsoft.Graph.Authentication.psd1') -ModuleVersion '2.30.0'
+    New-ModuleManifest -Path (Join-Path $graphModule 'Microsoft.Graph.Authentication.psd1') -ModuleVersion '2.42.0'
 
     @'
 function Import-AzdEnvironment {

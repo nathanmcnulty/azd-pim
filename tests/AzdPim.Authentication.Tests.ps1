@@ -1,8 +1,9 @@
 BeforeAll {
-    Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force
+    Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force
     Import-Module (Join-Path $PSScriptRoot '../scripts/AzdPim.Authentication.psm1') -Force
     Import-Module (Join-Path $PSScriptRoot '../scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1') -Force
     $script:tenantId = [guid]'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+    $script:clientId = [guid]'44444444-4444-4444-8444-444444444444'
     $script:expectedAccount = 'admin@example.com'
 }
 
@@ -32,6 +33,8 @@ Describe 'Microsoft Graph permission planning' {
 
 Describe 'shared Microsoft Graph authentication adapter' {
     BeforeEach {
+        $script:previousClientId = $env:AZD_PIM_GRAPH_CLIENT_ID
+        $env:AZD_PIM_GRAPH_CLIENT_ID = $script:clientId.Guid
         Mock Connect-AzdGraphSession -ModuleName AzdPim.Authentication {
             [pscustomobject]@{
                 tenantId = $tenantId.Guid
@@ -42,6 +45,17 @@ Describe 'shared Microsoft Graph authentication adapter' {
                 probeSucceeded = $true
             }
         }
+    }
+
+    AfterEach {
+        $env:AZD_PIM_GRAPH_CLIENT_ID = $script:previousClientId
+    }
+
+    It 'requires the configured application before calling the coordinator' {
+        $env:AZD_PIM_GRAPH_CLIENT_ID = $null
+        { Connect-AzdPimGraph -TenantId $tenantId -ExpectedAccount $expectedAccount } |
+            Should -Throw '*AZD_PIM_GRAPH_CLIENT_ID*'
+        Should -Invoke Connect-AzdGraphSession -ModuleName AzdPim.Authentication -Times 0 -Exactly
     }
 
     It 'uses the shared exact-context probe and explicitly authorized interactive replacement path' {
@@ -58,6 +72,7 @@ Describe 'shared Microsoft Graph authentication adapter' {
         Should -Invoke Connect-AzdGraphSession -ModuleName AzdPim.Authentication -Times 1 -Exactly -ParameterFilter {
             $TenantId -eq $script:tenantId -and
             $ExpectedAccount -eq $script:expectedAccount -and
+            $ExpectedClientId -eq $script:clientId -and
             $Environment -eq 'Global' -and
             $ProbeUri -eq '/v1.0/roleManagement/directory/roleDefinitions?$select=id' -and
             $AllowInteractive -and
@@ -81,6 +96,7 @@ Describe 'shared Microsoft Graph authentication adapter' {
             -AllowContextReplacement | Out-Null
 
         Should -Invoke Connect-AzdGraphSession -ModuleName AzdPim.Authentication -Times 1 -Exactly -ParameterFilter {
+            $ExpectedClientId -eq $script:clientId -and
             @($Scopes) -contains 'Group.Read.All' -and
             @($Scopes) -contains 'Application.ReadWrite.All' -and
             @($Scopes) -contains 'PrivilegedAccess-CustomExt.ReadWrite.All'
@@ -131,6 +147,7 @@ Describe 'vendored Graph authentication component' {
         $scopes = @(Get-AzdPimGraphPermissionScope)
         $context = [pscustomobject]@{
             TenantId = $tenantId.Guid
+            ClientId = $clientId.Guid
             Environment = 'Global'
             AuthType = 'Delegated'
             ContextScope = 'CurrentUser'
@@ -146,10 +163,16 @@ Describe 'vendored Graph authentication component' {
 
         $result = Connect-AzdGraphSession `
             -TenantId $tenantId `
+            -ExpectedClientId $clientId `
             -ExpectedAccount $expectedAccount `
             -Scopes $scopes `
             -ProbeUri '/v1.0/roleManagement/directory/roleDefinitions?$select=id'
 
+        {
+            Connect-AzdGraphSession -TenantId $tenantId -ExpectedClientId ([guid]::NewGuid()) `
+                -ExpectedAccount $expectedAccount -Scopes $scopes `
+                -ProbeUri '/v1.0/roleManagement/directory/roleDefinitions?$select=id'
+        } | Should -Throw '*client*'
         $result.contextReused | Should -BeTrue
         $result.connectInvoked | Should -BeFalse
         Should -Invoke Invoke-MgGraphRequest -ModuleName Azd.GraphAuthentication -Times 1 -Exactly

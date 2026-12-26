@@ -33,7 +33,7 @@ $definitions = @(Get-ProjectValidationDefinition)
 $checks = @(Invoke-AzdValidationSet -Definitions $definitions -Plan:$Plan -AllowSyntheticDelivery:$TestDelivery)
 $report = New-AzdValidationReport `
     -TemplateName 'azd-pim' `
-    -TemplateVersion '0.1.0' `
+    -TemplateVersion '2.0.0' `
     -Mode $mode `
     -StartedAt $startedAt `
     -Checks $checks `
@@ -45,7 +45,7 @@ $report = New-AzdValidationReport `
     } `
     -Requirements @{
         tools = @('az', 'azd')
-        modules = @('Microsoft.Graph.Authentication >= 2.30.0')
+        modules = @('Microsoft.Graph.Authentication >= 2.42.0')
         permissions = @('Azure resource read access', 'Microsoft Graph delegated read access for the configured PIM scope')
     } `
     -NextSteps @(

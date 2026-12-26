@@ -1,6 +1,6 @@
 {
   "name": "azd-pim-notification-poller",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "main": "src/index.js",
@@ -12,6 +12,6 @@
     "@azure/functions": "4.17.1"
   },
   "engines": {
-    "node": ">=22"
+    "node": "26.x"
   }
 }

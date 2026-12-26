@@ -12,10 +12,10 @@ $preprovision = {
         Import-AzdEnvironment
 
         $graphModule = Get-Module -ListAvailable Microsoft.Graph.Authentication | Sort-Object Version -Descending | Select-Object -First 1
-        if (-not $graphModule -or $graphModule.Version -lt [version]'2.30.0') {
-            throw 'Microsoft.Graph.Authentication 2.30.0 or later is required. Install-PSResource Microsoft.Graph.Authentication -Scope CurrentUser'
+        if (-not $graphModule -or $graphModule.Version -lt [version]'2.42.0') {
+            throw 'Microsoft.Graph.Authentication 2.42.0 or later is required. Install-PSResource Microsoft.Graph.Authentication -Scope CurrentUser'
         }
-        Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force
+        Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force
         Import-Module (Join-Path $PSScriptRoot 'AzdPim.Authentication.psm1') -Force
 
         $defaults = [ordered]@{

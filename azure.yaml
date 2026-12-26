@@ -1,6 +1,6 @@
 name: azd-pim
 metadata:
-  template: azd-pim@0.1.0
+  template: azd-pim@2.0.0
 infra:
   provider: bicep
   path: infra

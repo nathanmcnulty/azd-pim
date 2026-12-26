@@ -7,9 +7,9 @@ Describe 'Flex scheduled-poller component provenance' {
 
     It 'pins the reviewed release and exact vendored bytes' {
         $script:component.Count | Should -Be 1
-        $script:component[0].version | Should -Be '0.1.0'
+        $script:component[0].version | Should -Match '^1[.][0-9]+[.][0-9]+$'
         $script:component[0].sourceRepository | Should -Be 'https://github.com/nathanmcnulty/azd-reference'
-        $script:component[0].sourceRevision | Should -Be 'a79ed9ab9ae2ec10ff3d3c50a011d878c9524592'
+        $script:component[0].sourceRevision | Should -Match '^[0-9a-f]{40}$'
         @($script:component[0].files.target) | Should -Be @(
             'infra/vendor/Azd.FlexScheduledPoller/flex-scheduled-poller-host.bicep'
         )

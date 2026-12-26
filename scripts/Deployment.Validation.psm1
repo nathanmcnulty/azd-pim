@@ -131,16 +131,21 @@ function Initialize-AzdPimValidationContext {
     }
 
     $graphModule = Get-Module -ListAvailable Microsoft.Graph.Authentication | Sort-Object Version -Descending | Select-Object -First 1
-    if (-not $graphModule -or $graphModule.Version -lt [version] '2.30.0') {
-        throw 'Microsoft.Graph.Authentication 2.30.0 or later is required.'
+    if (-not $graphModule -or $graphModule.Version -lt [version] '2.42.0') {
+        throw 'Microsoft.Graph.Authentication 2.42.0 or later is required.'
     }
-    Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force
+    Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force
     $context = Get-MgContext
     $graphTenantId = [guid]::Empty
     if (-not $context -or
         -not [guid]::TryParse([string] $context.TenantId, [ref] $graphTenantId) -or
         $graphTenantId -ne $effectiveTenantId) {
         throw 'Microsoft Graph tenant context does not match the azd environment.'
+    }
+    $clientId = Get-AzdPimGraphClientId
+    $contextClientId = $context.PSObject.Properties['ClientId']
+    if (-not $contextClientId -or [string] $contextClientId.Value -ine $clientId.Guid) {
+        throw 'Microsoft Graph client context does not match AZD_PIM_GRAPH_CLIENT_ID.'
     }
     $script:ValidationGraphContext = $context
 }

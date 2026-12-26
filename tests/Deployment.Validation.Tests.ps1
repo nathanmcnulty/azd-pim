@@ -106,11 +106,14 @@ Describe 'azd-pim deployment validation definitions' {
 
 Describe 'azd-pim exact cached context validation' {
     BeforeEach {
+        $script:previousClientId = $env:AZD_PIM_GRAPH_CLIENT_ID
+        $env:AZD_PIM_GRAPH_CLIENT_ID = '44444444-4444-4444-8444-444444444444'
         $env:AZURE_TENANT_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
         $env:AZURE_SUBSCRIPTION_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
     }
 
     AfterEach {
+        $env:AZD_PIM_GRAPH_CLIENT_ID = $script:previousClientId
         Remove-Item Env:AZURE_TENANT_ID, Env:AZURE_SUBSCRIPTION_ID -ErrorAction SilentlyContinue
     }
 
@@ -118,11 +121,12 @@ Describe 'azd-pim exact cached context validation' {
         InModuleScope Deployment.Validation {
             Mock Import-AzdEnvironment
             Mock Get-Module {
-                [pscustomobject] @{ Version = [version] '2.30.0' }
+                [pscustomobject] @{ Version = [version] '2.42.0' }
             } -ParameterFilter { $ListAvailable }
             Mock Import-Module
             Mock Get-MgContext { [pscustomobject] @{
                 TenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+                ClientId = $env:AZD_PIM_GRAPH_CLIENT_ID
                 Scopes = @('RoleManagement.Read.Directory')
             } }
             Mock az {
@@ -140,11 +144,12 @@ Describe 'azd-pim exact cached context validation' {
         InModuleScope Deployment.Validation {
             Mock Import-AzdEnvironment
             Mock Get-Module {
-                [pscustomobject] @{ Version = [version] '2.30.0' }
+                [pscustomobject] @{ Version = [version] '2.42.0' }
             } -ParameterFilter { $ListAvailable }
             Mock Import-Module
             Mock Get-MgContext { [pscustomobject] @{
                 TenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+                ClientId = $env:AZD_PIM_GRAPH_CLIENT_ID
                 Scopes = @('RoleManagement.Read.Directory')
             } }
             Mock Set-AzdEnvironmentValue
@@ -229,7 +234,7 @@ Describe 'azd-pim exact cached context validation' {
         InModuleScope Deployment.Validation {
             Mock Import-AzdEnvironment
             Mock Get-Module {
-                [pscustomobject] @{ Version = [version] '2.30.0' }
+                [pscustomobject] @{ Version = [version] '2.42.0' }
             } -ParameterFilter { $ListAvailable }
             Mock Import-Module
             Mock az {

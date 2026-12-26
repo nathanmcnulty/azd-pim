@@ -51,11 +51,11 @@ jobs:
           Install-Module Pester -RequiredVersion 6.2.0 -Force -Scope CurrentUser
           Import-Module Pester -RequiredVersion 6.2.0 -Force -ErrorAction Stop
           Write-Host "PowerShell $($PSVersionTable.PSVersion); Pester $((Get-Module Pester).Version)"
-          Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.38.0 -Force -Scope CurrentUser
+          Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.42.0 -Force -Scope CurrentUser
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: src/pim-notification-poller/package-lock.json
 

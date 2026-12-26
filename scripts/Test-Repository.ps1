@@ -55,7 +55,7 @@ if ($PSBoundParameters.ContainsKey('PesterVersion')) {
 else {
     Import-Module Pester -MinimumVersion 6.2.0 -Force -ErrorAction Stop
 }
-Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force -ErrorAction Stop
+Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force -ErrorAction Stop
 Write-Information "PowerShell $($PSVersionTable.PSVersion); Pester $((Get-Module Pester).Version)" -InformationAction Continue
 $pesterResult = Invoke-Pester -Path (Join-Path $templateRoot 'tests') -Output Detailed -PassThru
 if ($null -eq $pesterResult -or $pesterResult.Result -ne 'Passed' -or $pesterResult.TotalCount -eq 0 -or $pesterResult.FailedCount -gt 0 -or $pesterResult.FailedContainersCount -gt 0 -or $pesterResult.SkippedCount -gt 0 -or $pesterResult.InconclusiveCount -gt 0 -or $pesterResult.NotRunCount -gt 0) {

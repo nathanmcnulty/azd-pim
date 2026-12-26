@@ -1,5 +1,5 @@
 BeforeAll {
-    Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force
+    Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force
     Import-Module (Join-Path $PSScriptRoot '../scripts/AzdPim.Common.psm1') -Force
     Import-Module (Join-Path $PSScriptRoot '../scripts/AzdPim.Graph.psm1') -Force
 }

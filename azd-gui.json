@@ -26,7 +26,7 @@
       "id": "pwsh",
       "name": "PowerShell",
       "kind": "tool",
-      "minimumVersion": "7.4.0",
+      "minimumVersion": "7.6.0",
       "required": true,
       "installProvider": "manual",
       "documentationUrl": "https://learn.microsoft.com/powershell/scripting/install/installing-powershell"
@@ -35,7 +35,7 @@
       "id": "microsoft-graph-authentication",
       "name": "Microsoft Graph PowerShell authentication",
       "kind": "powershellModule",
-      "minimumVersion": "2.30.0",
+      "minimumVersion": "2.42.0",
       "required": true,
       "installProvider": "psResource",
       "installId": "Microsoft.Graph.Authentication",
@@ -93,6 +93,14 @@
               { "label": "Plan only", "value": "plan" },
               { "label": "Enforced", "value": "enforced" }
             ]
+          },
+          {
+            "id": "graphClientId",
+            "environmentVariable": "AZD_PIM_GRAPH_CLIENT_ID",
+            "label": "Delegated Graph application client ID",
+            "type": "text",
+            "required": true,
+            "help": "Application (client) ID of the tenant's PIM public-client app registration."
           },
           {
             "id": "emergencyAccessGroupId",
