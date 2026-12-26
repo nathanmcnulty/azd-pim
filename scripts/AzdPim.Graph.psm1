@@ -98,13 +98,53 @@ function New-AzdPimReadPlan {
     }
 }
 
+function Read-AzdPimCollectionResponse {
+    param($Response)
+
+    if ($Response -isnot [System.Net.Http.HttpResponseMessage]) {
+        throw 'Expected a raw Microsoft Graph collection response.'
+    }
+    $document = $null
+    try {
+        if ($Response.StatusCode -ne [Net.HttpStatusCode]::OK -or
+            $Response.Content.Headers.Contains('Content-Range')) {
+            throw 'Microsoft Graph returned an incomplete collection response.'
+        }
+
+        # PSObject conversion can discard earlier members with the same name.
+        # Enumerate decoded JSON names in each object before any such conversion.
+        $options = [System.Text.Json.JsonDocumentOptions]@{ MaxDepth = 100 }
+        $bytes = $Response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+        $document = [System.Text.Json.JsonDocument]::Parse([IO.MemoryStream]::new($bytes, $false), $options)
+        $pending = [Collections.Generic.Stack[System.Text.Json.JsonElement]]::new()
+        $pending.Push($document.RootElement)
+        while ($pending.Count) {
+            $element = $pending.Pop()
+            if ($element.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
+                $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                foreach ($member in $element.EnumerateObject()) {
+                    if (-not $names.Add($member.Name)) { throw 'Ambiguous Microsoft Graph JSON member.' }
+                    $pending.Push($member.Value)
+                }
+            } elseif ($element.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) {
+                foreach ($item in $element.EnumerateArray()) { $pending.Push($item) }
+            }
+        }
+        return ,(ConvertFrom-Json -InputObject $document.RootElement.GetRawText() -NoEnumerate -Depth 100 -ErrorAction Stop)
+    } finally {
+        ${document}?.Dispose()
+        $Response.Dispose()
+    }
+}
+
 function Invoke-AzdPimGraphRequest {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [ValidateSet('GET', 'POST', 'PATCH', 'DELETE')] [string] $Method,
         [Parameter(Mandatory)] [string] $Uri,
         [AllowNull()] [object] $Body,
-        [switch] $AllowNotFound
+        [switch] $AllowNotFound,
+        [switch] $CollectionPage
     )
 
     if ($script:LifecycleGraph) {
@@ -142,6 +182,11 @@ function Invoke-AzdPimGraphRequest {
             }
             if ($PSBoundParameters.ContainsKey('Body') -and $null -ne $Body) {
                 $mgParameters.Body = $Body
+            }
+            if ($CollectionPage -and $Method -eq 'GET') {
+                $mgParameters.OutputType = 'HttpResponseMessage'
+                $response = Invoke-MgGraphRequest @mgParameters
+                return ,(Read-AzdPimCollectionResponse -Response $response)
             }
             return Invoke-MgGraphRequest @mgParameters
         } catch {
@@ -210,7 +255,7 @@ function Get-AzdPimGraphCollection {
 
         try {
             # The provider's opaque query string is forwarded unchanged.
-            $response = Invoke-AzdPimGraphRequest -Method GET -Uri $next -ErrorAction Stop
+            $response = Invoke-AzdPimGraphRequest -Method GET -Uri $next -CollectionPage -ErrorAction Stop
         } catch {
             # SDK errors can include the request URL, continuation token, or body.
             throw "Microsoft Graph collection request failed on page $($visited.Count)."

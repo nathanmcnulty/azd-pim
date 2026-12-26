@@ -15,8 +15,7 @@ Describe 'Standalone Graph collection paging' {
         $script:requests = [Collections.Generic.List[string]]::new()
         $script:pages[$script:less] = [pscustomobject]@{ value = @($script:unprivileged) }
 
-        Mock Get-MgContext -ModuleName AzdPim.Graph { [pscustomobject]@{ TenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' } }
-        Mock Invoke-MgGraphRequest -ModuleName AzdPim.Graph {
+        Mock Invoke-AzdPimGraphRequest -ModuleName AzdPim.Graph {
             $requestUri = if ($Uri -is [uri]) { $Uri.OriginalString } else { [string]$Uri }
             $script:requests.Add($requestUri)
             if ($script:requests.Count -gt 102 -or -not $script:pages.ContainsKey($requestUri)) { throw 'Unexpected synthetic-private-token response.' }
@@ -170,8 +169,7 @@ Describe 'Standalone Graph collection paging' {
 
 Describe 'Shared pagination callers and transport shapes' {
     It 'rejects malformed policy assignment pages without leaking a partial result' {
-        Mock Get-MgContext -ModuleName AzdPim.Graph { [pscustomobject]@{ TenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' } }
-        Mock Invoke-MgGraphRequest -ModuleName AzdPim.Graph {
+        Mock Invoke-AzdPimGraphRequest -ModuleName AzdPim.Graph {
             if ([string]$Uri -match 'skiptoken') {
                 return [pscustomobject]@{ value = $null }
             }
@@ -184,7 +182,7 @@ Describe 'Shared pagination callers and transport shapes' {
         { InModuleScope AzdPim.Graph { Get-AzdPimRolePolicyAssignments } | ForEach-Object { $emitted.Add($_) } } |
             Should -Throw '*invalid collection page*'
         $emitted.Count | Should -Be 0
-        Should -Invoke Invoke-MgGraphRequest -ModuleName AzdPim.Graph -Exactly -Times 2
+        Should -Invoke Invoke-AzdPimGraphRequest -ModuleName AzdPim.Graph -Exactly -Times 2
     }
 
     It 'keeps an owned JSON singleton array as an invalid root instead of unwrapping it' {
@@ -199,5 +197,25 @@ Describe 'Shared pagination callers and transport shapes' {
                 $script:ReadPlanContext = $null
             }
         }
+    }
+}
+
+Describe 'Graph SDK raw collection transport' {
+    It 'requires a raw SDK response for collection GETs and keeps ordinary GETs decoded' {
+        Mock Get-MgContext -ModuleName AzdPim.Graph { [pscustomobject]@{ TenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' } }
+        Mock Invoke-MgGraphRequest -ModuleName AzdPim.Graph { [pscustomobject]@{ value = @() } }
+        $uri = 'https://graph.microsoft.com/v1.0/groups'
+        { Get-AzdPimGraphCollection -Uri $uri } | Should -Throw '*collection request failed on page 1*'
+        $null = Invoke-AzdPimGraphRequest -Method GET -Uri $uri
+        Should -Invoke Invoke-MgGraphRequest -ModuleName AzdPim.Graph -Exactly -Times 1 -ParameterFilter { $OutputType -eq 'HttpResponseMessage' }
+        Should -Invoke Invoke-MgGraphRequest -ModuleName AzdPim.Graph -Exactly -Times 1 -ParameterFilter { $OutputType -eq 'PSObject' }
+    }
+
+    It 'rejects partial or ambiguous responses before releasing inventory' {
+        $sdk = (Get-Module Microsoft.Graph.Authentication).Version
+        $fixture = Join-Path $PSScriptRoot 'helpers/Invoke-GraphCollectionFixture.ps1'
+        $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File $fixture -SdkVersion $sdk
+        $LASTEXITCODE | Should -Be 0
+        $result | Should -Match '^SDK .* passed paged inventory'
     }
 }
