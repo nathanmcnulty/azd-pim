@@ -8,18 +8,24 @@ using namespace System.IO
 param(
     [Parameter(Mandatory)] [System.Collections.IDictionary] $Decision,
     [Parameter(Mandatory)] [scriptblock] $ReadEvidence,
-    [Parameter(Mandatory)] [scriptblock] $Recheck
+    [Parameter(Mandatory)] [scriptblock] $Recheck,
+    [object] $LegacyMigration
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $WarningPreference = $InformationPreference = $ProgressPreference = 'SilentlyContinue'
 
+$migration = $PSBoundParameters.ContainsKey('LegacyMigration')
+$revisionFields = 'sourceRevision','inputRevision','selectionRevision','deploymentSha256','providerRevision'
+$legacyFields = @('resourceGroup','reviewedRevision') + $revisionFields
+
 function Get-ApprovalSnapshot {
     $fields = @(
         'projectRoot', 'tenantId', 'subscriptionId', 'operatorAccount', 'workflowResourceId', 'hostname',
         'workflowPrincipalId', 'objectId', 'clientId', 'environment', 'expiresAt', 'approved', 'expectedStateSha256'
     )
+    if ($migration) { $fields += $legacyFields }
     $copy = [Collections.Generic.Dictionary[string,object]]::new()
     if ($Decision.psbase.Count -ne $fields.Count) { throw 'Unexpected fields.' }
     foreach ($key in $Decision.psbase.Keys) {
@@ -49,7 +55,41 @@ function Get-ApprovalSnapshot {
     $canonical = New-AzdPimWorkflowHostObservation -WorkflowResourceId $copy.workflowResourceId -CallbackUri "https://$($copy.hostname)/"
     if ($null -eq $canonical -or -not $copy.workflowResourceId.Equals($canonical.workflowResourceId) -or
         -not $copy.hostname.Equals($canonical.hostname)) { throw 'Invalid workflow.' }
+    if ($migration) {
+        # Only the native absent-state transaction uses atomic no-replace.
+        # A matching file digest cannot establish migration provenance.
+        if (-not $copy.expectedStateSha256.Equals('absent') -or
+            -not $copy.resourceGroup.Equals($canonical.workflowResourceId.Split('/')[4]) -or
+            $copy.reviewedRevision -cnotmatch '\A(?!0{40}\z)[0-9a-f]{40}\z') { throw 'Invalid review.' }
+        foreach ($key in $revisionFields) {
+            if ($copy[$key] -cnotmatch '\A(?!0{64}\z)[0-9a-f]{64}\z') { throw 'Invalid binding.' }
+        }
+    }
     return [Collections.ObjectModel.ReadOnlyDictionary[string,object]]::new($copy)
+}
+
+function Assert-ExactMap($Map, [string[]] $Keys) {
+    if ($Map -isnot [Collections.IDictionary] -or $Map.psbase.Count -ne $Keys.Count) { throw 'Invalid projection.' }
+    foreach ($key in $Map.psbase.Keys) {
+        if ($key -isnot [string] -or [Array]::IndexOf($Keys, $key) -lt 0) { throw 'Unexpected projection.' }
+    }
+}
+
+function Assert-LegacyEvidence {
+    $bound = $legacyFields + @('environment','expectedStateSha256')
+    Assert-ExactMap $evidence ($bound + @('tenantId','subscriptionId','operatorAccount','hostname','workflow','application','legacy'))
+    foreach ($key in $bound) {
+        if ($evidence[$key] -isnot [string] -or -not $approval[$key].Equals($evidence[$key])) { throw 'Changed evidence.' }
+    }
+    Assert-ExactMap $evidence.legacy @('AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID','AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID')
+    $objectId = $evidence.legacy.AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID
+    $clientId = $evidence.legacy.AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID
+    if ($objectId -isnot [string] -or -not $approval.objectId.Equals($objectId) -or
+        $clientId -isnot [string] -or -not $approval.clientId.Equals($clientId)) { throw 'Changed legacy IDs.' }
+    Assert-ExactMap $evidence.workflow @('id','identity')
+    Assert-ExactMap $evidence.workflow.identity @('principalId')
+    Assert-ExactMap $evidence.application @('id','appId','signInAudience','identifierUris','api')
+    Assert-ExactMap $evidence.application.api @('requestedAccessTokenVersion')
 }
 
 function Get-OwnershipState {
@@ -94,7 +134,7 @@ function Get-OwnershipState {
         clientId = $approval.clientId
         identifierUri = $identifierUri
         configurationState = 'configured'
-        ownershipSource = 'explicitAdoption'
+        ownershipSource = $ownershipSource
         recordedAt = $now
     } | ConvertTo-Json -Compress))
     return ,$state
@@ -102,6 +142,10 @@ function Get-OwnershipState {
 
 $transaction = $null
 try {
+    if ($migration -and ($LegacyMigration -isnot [string] -or -not $LegacyMigration.Equals('Commit'))) {
+        throw 'Invalid migration action.'
+    }
+    $ownershipSource = if ($migration) { 'legacyEnvironmentValidated' } else { 'explicitAdoption' }
     Import-Module (Join-Path $PSScriptRoot 'AzdPim.Common.psm1') -Force -Scope Local
     Import-Module (Join-Path $PSScriptRoot 'AzdPim.Optional.psm1') -Force -Scope Local
     $approval = Get-ApprovalSnapshot
@@ -120,6 +164,7 @@ try {
     $intended = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($checkpoint))
 
     $evidence = & $ReadEvidence $approval
+    if ($migration) { Assert-LegacyEvidence }
     if ($evidence -is [array] -or -not $approval.tenantId.Equals($evidence.tenantId) -or
         -not $approval.subscriptionId.Equals($evidence.subscriptionId) -or
         -not $approval.operatorAccount.Equals($evidence.operatorAccount) -or
@@ -145,7 +190,7 @@ try {
         receipt = [ordered]@{
             applicationObjectId = $approval.objectId
             applicationClientId = $approval.clientId
-            ownershipSource = 'explicitAdoption'
+            ownershipSource = $ownershipSource
             stateSha256 = $intended
         }
     }
