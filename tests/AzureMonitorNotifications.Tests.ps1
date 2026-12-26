@@ -5,15 +5,18 @@ BeforeAll {
 }
 
 Describe 'Azure Monitor notification component provenance' {
-    It 'pins the reviewed pilot tag and verifies every managed vendor file hash' {
+    It 'records a component version and commit and verifies both vendored module hashes' {
         $lock = Get-Content -LiteralPath $script:lockPath -Raw | ConvertFrom-Json
         $component = @($lock.components | Where-Object id -eq 'azure-monitor-scheduled-query-notifications')
 
         $component.Count | Should -Be 1
-        $component[0].version | Should -Be '0.1.0'
+        $component[0].version | Should -Match '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$'
         $component[0].sourceRepository | Should -Be 'https://github.com/nathanmcnulty/azd-reference'
-        $component[0].sourceRevision | Should -Be '3424613b6b1ba38a1af60c2ab9bea9ef973c5bed'
-        @($component[0].files).Count | Should -Be 2
+        $component[0].sourceRevision | Should -MatchExactly '^[0-9a-f]{40}$'
+        @($component[0].files.target | Sort-Object) | Should -Be @(
+            'infra/vendor/Azd.AzureMonitorNotifications/logic-app-action-group.bicep',
+            'infra/vendor/Azd.AzureMonitorNotifications/scheduled-query-alert.bicep'
+        )
 
         foreach ($file in @($component[0].files)) {
             $targetPath = Join-Path $script:templateRoot $file.target

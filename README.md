@@ -217,3 +217,36 @@ This PIM feature is preview. Live testing confirmed that `postApproval` does not
 - [Update a PIM role-management policy rule](https://learn.microsoft.com/graph/api/unifiedrolemanagementpolicyrule-update?view=graph-rest-1.0)
 - [PIM custom extensions](https://learn.microsoft.com/entra/id-governance/privileged-identity-management/privileged-identity-management-custom-extensions)
 - [Office 365 Management Activity API](https://learn.microsoft.com/office/office-365-management-api/office-365-management-activity-api-reference)
+
+## Reuse a Log Analytics workspace
+
+With azd 1.40 and PowerShell 7.6, initialize the project and select a separately managed workspace in the same
+subscription. Set the target environment's `AZURE_SUBSCRIPTION_ID` and
+`AZURE_RESOURCE_GROUP` first. Verify the required logs, retention and
+permissions for your notification mode. Listing reflects your current Azure
+CLI access and may be incomplete.
+
+```powershell
+./scripts/Select-SharedWorkspace.ps1 -Environment dev
+./scripts/Select-SharedWorkspace.ps1 -Environment dev -ResourceId $workspaceId -Apply
+```
+
+Omit `-Apply` to preview. Applying saves the workspace ID and location locally.
+It leaves notification mode, policy settings, workspace access and retention
+unchanged. Keep the workspace outside groups owned by azd applications.
+
+## Upgrade an existing project
+
+Use a separate trusted clone containing both stable release tags. From your
+initialized project, review release notes and preview with
+`./scripts/Update-Solution.ps1 -Source ../upstream -From $oldTag -To $newTag`.
+Use tags such as `v1.2.3` matching the versions in the templates. Resolve any
+conflicts manually. Repeat with `-Apply` to patch local files only. Your
+`.azure` environments remain in place. Review `git diff`, permissions and
+configuration before you choose to run `azd up`. For older installations
+missing the script, run it from the reviewed new checkout against the current
+project. If tag and template versions differ, use manual migration.
+
+PIM release `v1.0.0` declares `azd-pim@0.1.0`. For that release, compare
+the tagged sources manually and preserve your environment settings. The
+helper will refuse the mismatched version.

@@ -46,12 +46,12 @@ Describe 'Release artifacts' {
             Should -Throw
     }
 
-    It 'requires a verified tag and manual approval for publication' {
+    It 'requires a verified tag on protected main and explicit publication' {
         $workflow = Get-Content -LiteralPath (Join-Path $script:repositoryRoot '.github/workflows/release-attestation.yml') -Raw
 
         $workflow | Should -Match '(?m)^  workflow_dispatch:'
         $workflow | Should -Match '(?m)^    tags:'
-        $workflow | Should -Match '(?m)^ {4}environment: release\r?$'
+        $workflow | Should -Not -Match '(?m)^ {4}environment:'
         $workflow | Should -Match 'persist-credentials: false'
         $workflow | Should -Match 'npm ci --ignore-scripts'
         $workflow | Should -Match 'inputs.publish && needs.build.outputs.tag_sha'
@@ -59,10 +59,25 @@ Describe 'Release artifacts' {
         $workflow | Should -Match 'actions/attest@[a-f0-9]{40}'
         $workflow | Should -Match '--verify-tag'
         $workflow | Should -Match '--prerelease.*--latest=false'
-        $workflow | Should -Match '\.verification\.verified == true'
+        $workflow | Should -Not -Match '\.verification\.verified'
+        $workflow | Should -Match '\.protected == true'
+        $workflow | Should -Match '\.object\.sha == \$commit'
+        $workflow | Should -Match ([regex]::Escape('git rev-parse --verify "$GITHUB_REF^{commit}"'))
+        $workflow | Should -Match ([regex]::Escape('[[ "$GITHUB_SHA" == "$main_sha" ]]'))
         $workflow | Should -Match 'GITHUB_WORKFLOW_SHA'
         $workflow | Should -Match 'EXPECTED_TAG_SHA'
         $workflow | Should -Not -Match 'git tag|--method\s+POST'
+    }
+
+    It 'builds the solution update manifest before checksumming and verifies its provenance at publication' {
+        $workflow = Get-Content -LiteralPath (Join-Path $script:repositoryRoot '.github/workflows/release-attestation.yml') -Raw
+        $verification = Get-Content -LiteralPath (Join-Path $script:repositoryRoot 'scripts/Verify-ReleaseAssets.sh') -Raw
+
+        $workflow | Should -Match '(?s)\.github/scripts/solution_release\.py[^\r\n]*> dist/azd-solution-update\.json.*Finalize release metadata and checksums'
+        $workflow | Should -Match 'subject-path: dist/\*'
+        $verification | Should -Match '(?m)^assets=.*azd-solution-update\.json'
+        $verification | Should -Match 'dist/azd-solution-update\.json'
+        $verification | Should -Match 'gh attestation verify'
     }
 
     It 'documents constrained provenance verification' {

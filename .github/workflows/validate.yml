@@ -78,6 +78,10 @@ jobs:
       - name: Run repository validation
         run: ./scripts/Test-Repository.ps1 -PesterVersion 6.2.0
 
+      - name: Test the solution update manifest
+        shell: bash
+        run: python3 -B -m unittest discover -s tests -p test_solution_release.py
+
       - name: Audit production dependencies
         working-directory: src/pim-notification-poller
         run: npm audit --omit=dev --audit-level=high

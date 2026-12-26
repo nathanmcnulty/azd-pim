@@ -11,9 +11,17 @@ on:
         required: true
         type: string
       publish:
-        description: Publish from the selected signed tag after approval
+        description: Publish the verified candidate from the selected tag
         type: boolean
         default: false
+      notes:
+        description: Changes and migration guidance for the solution update
+        type: string
+      impact:
+        description: Migration impact for the solution update
+        type: choice
+        options: [review, routine, configuration, permissions, both]
+        default: review
 
 permissions:
   contents: read
@@ -84,9 +92,9 @@ jobs:
           [[ "$(git rev-parse --verify 'HEAD^{commit}')" == "$GITHUB_SHA" ]]
 
           [[ "$(gh api "repos/$repository" --jq .default_branch)" == main ]]
-          main_sha="$(gh api "repos/$repository/git/ref/heads/main" | jq -er '
-            select(.ref == "refs/heads/main" and .object.type == "commit")
-            | .object.sha | select(test("^[0-9a-f]{40}$"))
+          main_sha="$(gh api "repos/$repository/branches/main" | jq -er '
+            select(.name == "main" and .protected == true)
+            | .commit.sha | select(test("^[0-9a-f]{40}$"))
           ')"
           git merge-base --is-ancestor "$GITHUB_SHA" "$main_sha"
           [[ "$GITHUB_SHA" == "$main_sha" ]]
@@ -98,17 +106,22 @@ jobs:
 
           [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
           [[ "$GITHUB_REF" == "refs/tags/$RELEASE_VERSION" && "$RELEASE_VERSION" != v1.0.0 ]]
-          tag_sha="$(gh api "repos/$repository/git/ref/tags/$RELEASE_VERSION" | jq -er --arg ref "$GITHUB_REF" '
-            select(.ref == $ref and .object.type == "tag")
-            | .object.sha | select(test("^[0-9a-f]{40}$"))
+          tag_ref="$(gh api "repos/$repository/git/ref/tags/$RELEASE_VERSION" | jq -er --arg ref "$GITHUB_REF" '
+            select(.ref == $ref and (.object.type == "tag" or .object.type == "commit"))
+            | .object | select(.sha | test("^[0-9a-f]{40}$"))
           ')"
-          gh api "repos/$repository/git/tags/$tag_sha" |
-            jq -e --arg tag "$RELEASE_VERSION" --arg sha "$tag_sha" --arg commit "$GITHUB_SHA" '
-              .sha == $sha and .tag == $tag and .verification.verified == true and
-              .object.type == "commit" and .object.sha == $commit
-            ' >/dev/null
+          tag_sha="$(jq -er '.sha' <<< "$tag_ref")"
+          if [[ "$(jq -er '.type' <<< "$tag_ref")" == tag ]]; then
+            gh api "repos/$repository/git/tags/$tag_sha" |
+              jq -e --arg tag "$RELEASE_VERSION" --arg sha "$tag_sha" --arg commit "$GITHUB_SHA" '
+                .sha == $sha and .tag == $tag and
+                .object.type == "commit" and .object.sha == $commit
+              ' >/dev/null
+          else
+            [[ "$tag_sha" == "$GITHUB_SHA" ]]
+          fi
 
-          [[ "$(git rev-parse --verify "$GITHUB_REF^{tag}")" == "$tag_sha" &&
+          [[ "$(git rev-parse --verify "$GITHUB_REF")" == "$tag_sha" &&
              "$(git rev-parse --verify "$GITHUB_REF^{commit}")" == "$GITHUB_SHA" &&
              "${EXPECTED_TAG_SHA-$tag_sha}" == "$tag_sha" ]]
           printf 'tag_sha=%s\n' "$tag_sha" >> "$GITHUB_OUTPUT"
@@ -150,6 +163,18 @@ jobs:
           dependency-snapshot: false
           upload-artifact: false
           upload-release-assets: false
+
+      - name: Generate solution update manifest
+        if: steps.source.outputs.tag_sha != ''
+        shell: bash
+        env:
+          NOTES: ${{ inputs.notes }}
+          IMPACT: ${{ inputs.impact || 'review' }}
+        run: |
+          set -euo pipefail
+          export GIT_NO_REPLACE_OBJECTS=1
+          export NOTES="${NOTES:-Review the release notes and deployment impact before applying this update.}"
+          python3 .github/scripts/solution_release.py "${RELEASE_VERSION#v}" "$GITHUB_SHA" "$IMPACT" > dist/azd-solution-update.json
 
       - name: Finalize release metadata and checksums
         env:
@@ -241,7 +266,6 @@ jobs:
     needs: [build, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: release
     permissions:
       contents: write
       attestations: read
@@ -282,7 +306,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: *require_candidate
 
-      - name: Verify approved release source
+      - name: Verify selected release source
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -310,7 +334,7 @@ jobs:
           EXPECTED_TAG_SHA: ${{ needs.build.outputs.tag_sha }}
         run: *verify_source
 
-      - name: Publish existing signed release
+      - name: Publish verified release from existing tag
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

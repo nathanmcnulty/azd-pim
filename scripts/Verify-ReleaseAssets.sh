@@ -4,10 +4,10 @@ export GIT_NO_REPLACE_OBJECTS=1
 
 source="azd-pim-$RELEASE_VERSION-source.zip"
 deployment="azd-pim-$RELEASE_VERSION-deployment.zip"
-assets=("$source" "$deployment" azd-pim.spdx.json release-metadata.json)
+assets=("$source" "$deployment" azd-pim.spdx.json release-metadata.json azd-solution-update.json)
 shopt -s dotglob nullglob
 entries=(dist/*)
-[[ ${#entries[@]} -eq 5 ]]
+[[ ${#entries[@]} -eq $((${#assets[@]} + 1)) ]]
 for asset in "${assets[@]}" SHA256SUMS; do
   [[ -f "dist/$asset" && ! -L "dist/$asset" && -s "dist/$asset" ]]
 done
@@ -20,6 +20,10 @@ jq -e --arg version "$RELEASE_VERSION" --arg sha "$GITHUB_SHA" --arg ref "$GITHU
   --arg tag "$EXPECTED_TAG_SHA" '
     .version == $version and .commit == $sha and .sourceRef == $ref and .tagObject == $tag
   ' dist/release-metadata.json >/dev/null
+
+jq -e --arg version "${RELEASE_VERSION#v}" '
+  .schemaVersion == 1 and .version == $version and (.transitions | type == "array")
+' dist/azd-solution-update.json >/dev/null
 
 expected="$(mktemp -d)"
 trap 'rm -rf "$expected"' EXIT
