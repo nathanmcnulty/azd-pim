@@ -80,6 +80,25 @@ Describe 'Standalone Graph collection paging' {
         $script:requests.Count | Should -Be $PageNumber
     }
 
+    It 'rejects a mis-cased continuation on page <PageNumber> of a <Shape> without following it or publishing rows' -ForEach @(
+        @{ Shape = 'PSCustomObject'; PageNumber = 1 }
+        @{ Shape = 'PSCustomObject'; PageNumber = 2 }
+        @{ Shape = 'dictionary'; PageNumber = 1 }
+        @{ Shape = 'dictionary'; PageNumber = 2 }
+    ) {
+        $script:pages[$script:first] = [pscustomobject]@{ value = @($script:privileged); '@odata.nextLink' = $script:second }
+        $url = if ($PageNumber -eq 1) { $script:first } else { $script:second }
+        $page = @{ value = @(); '@odata.nextlink' = $script:third }
+        $script:pages[$url] = if ($Shape -eq 'dictionary') { $page } else { [pscustomobject]$page }
+        $script:pages[$script:third] = [pscustomobject]@{ value = @($script:unprivileged) }
+
+        $emitted = [Collections.Generic.List[object]]::new()
+        { Get-AzdPimGraphCollection -Uri $script:first | ForEach-Object { $emitted.Add($_) } } |
+            Should -Throw '*invalid collection continuation*'
+        $script:requests.Count | Should -Be $PageNumber
+        $emitted.Count | Should -Be 0
+    }
+
     It 'rejects a late generic dictionary with duplicate <Field> fields without emitting earlier rows' -ForEach @(
         @{ Field = 'value'; Key = 'Value' }
         @{ Field = 'continuation'; Key = '@odata.NextLink' }

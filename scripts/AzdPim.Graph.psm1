@@ -234,6 +234,9 @@ function Get-AzdPimGraphCollection {
                     }
                     '@odata.nextLink' {
                         if ($hasNext) { throw 'Microsoft Graph returned an invalid collection page with duplicate continuation fields.' }
+                        if ($entry.Key -cne '@odata.nextLink') {
+                            throw 'Microsoft Graph returned an invalid collection continuation.'
+                        }
                         $hasNext = $true
                         $continuation = $entry.Value
                     }
@@ -250,6 +253,10 @@ function Get-AzdPimGraphCollection {
             if ($valueProperty) { $values = $valueProperty.Value }
             $nextProperty = $response.PSObject.Properties['@odata.nextLink']
             $hasNext = $null -ne $nextProperty
+            # PowerShell's property lookup ignores case. Check the original spelling.
+            if ($hasNext -and $nextProperty.Name -cne '@odata.nextLink') {
+                throw 'Microsoft Graph returned an invalid collection continuation.'
+            }
             $continuation = if ($hasNext) { ,$nextProperty.Value } else { $null }
         } else {
             throw 'Microsoft Graph returned an invalid collection page.'
