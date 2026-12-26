@@ -31,6 +31,12 @@ function Resolve-AzdPimValidationFailure {
                     -Expected 'The exact azd subscription is active in Azure CLI.' `
                     -Remediation 'Select the expected subscription with az account set and rerun validation.'
             }
+            if ($message -like '*Graph client context does not match*') {
+                return New-AzdCheckFailure -Code 'context.graphClientMismatch' `
+                    -Summary 'The cached Microsoft Graph session uses a different or missing app client ID.' `
+                    -Expected 'The delegated public client configured by AZD_PIM_GRAPH_CLIENT_ID.' `
+                    -Remediation 'Authenticate through the normal broker or browser with the configured app client ID, then rerun validation.'
+            }
             if ($message -like '*required Microsoft Graph delegated scopes*') {
                 return New-AzdCheckFailure -Code 'context.graphScopesMissing' `
                     -Summary 'The cached Microsoft Graph context lacks required delegated scopes.' `
@@ -144,7 +150,9 @@ function Initialize-AzdPimValidationContext {
     }
     $clientId = Get-AzdPimGraphClientId
     $contextClientId = $context.PSObject.Properties['ClientId']
-    if (-not $contextClientId -or [string] $contextClientId.Value -ine $clientId.Guid) {
+    $observedClientId = [guid]::Empty
+    if (-not $contextClientId -or -not [guid]::TryParse([string] $contextClientId.Value, [ref] $observedClientId) -or
+        $observedClientId -ne $clientId) {
         throw 'Microsoft Graph client context does not match AZD_PIM_GRAPH_CLIENT_ID.'
     }
     $script:ValidationGraphContext = $context

@@ -22,10 +22,14 @@ function Get-AzdPimOperatorBinding {
             $operator.HomeAccountId -isnot [string] -or $operator.HomeAccountId -cnotmatch '\A[a-zA-Z0-9_.-]{1,256}\z') {
             throw 'The owned PIM hook requires delegated Graph and ARM operators in the bound tenant.'
         }
+        $clientId = ConvertTo-AzdPimBoundGuid $operator.ClientId
+        if ($clientId -ceq '14d82eec-204b-4c2f-b7e8-296a70dab67e') {
+            throw 'The owned PIM hook requires a solution app registration. The shared Microsoft Graph PowerShell SDK app ID is reserved.'
+        }
         [ordered]@{
             tenantId = $Tenant
             subjectId = ConvertTo-AzdPimBoundGuid $operator.SubjectId
-            clientId = ConvertTo-AzdPimBoundGuid $operator.ClientId
+            clientId = $clientId
             homeAccountId = $operator.HomeAccountId
         } | ConvertTo-Json -Compress
     }

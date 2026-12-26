@@ -64,7 +64,8 @@ BeforeAll {
             $binding = $json | ConvertFrom-Json
             $resource = "/subscriptions/$($this.Subscription)/resourceGroups/rg-fixture/providers/Microsoft.Logic/workflows/pim-revoke-fixture"
             if ($binding.workflowResourceId -cne $resource -or $binding.generation -ne 8 -or
-                $binding.operator.subjectId -cne $this.Subject -or $binding.environmentName -cne 'dev' -or
+                $binding.operator.subjectId -cne $this.Subject -or $binding.operator.clientId -cne $this.Client -or
+                $binding.environmentName -cne 'dev' -or
                 $binding.inputs.AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID -cne $this.AppObject) { throw 'wrong binding DTO' }
             if ($phase -ceq 'postprovision' -and ($binding.workflowPrincipalId -cne $this.Principal -or
                 $binding.deploymentResourceId -cne "/subscriptions/$($this.Subscription)/resourceGroups/rg-fixture/providers/Microsoft.Resources/deployments/fixture-ci")) {
@@ -196,6 +197,12 @@ Describe 'Owned PIM hook lifecycle' {
         @($transport.Calls | Where-Object { $_ -ceq 'ARM:update' }).Count | Should -Be 1
         @($transport.Calls | Where-Object { $_ -like 'Output:*' }).Count | Should -Be 5
         (Test-Path (Join-Path $fixtureRoot '.azure/dev/azd-pim-state.json')) | Should -BeTrue
+    }
+
+    It 'rejects the shared Graph SDK application even when both owned operators agree' {
+        $transport.Client = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
+        { & $pre -OwnedLifecycleTransport $transport } | Should -Throw '*SDK app ID is reserved*'
+        $transport.Calls.Count | Should -Be 0
     }
 
     It 'rejects a mismatched operator before requests (<Scenario>)' -ForEach @(

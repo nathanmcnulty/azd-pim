@@ -139,6 +139,29 @@ Describe 'azd-pim exact cached context validation' {
         }
     }
 
+    It 'reports a distinct client mismatch for a matching tenant without connecting' {
+        InModuleScope Deployment.Validation {
+            Mock Import-AzdEnvironment
+            Mock Get-Module { [pscustomobject] @{ Version = [version] '2.42.0' } } -ParameterFilter { $ListAvailable }
+            Mock Import-Module
+            Mock az {
+                $global:LASTEXITCODE = 0
+                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}'
+            }
+            Mock Get-MgContext { [pscustomobject] @{
+                TenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+                ClientId = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
+                Scopes = @('RoleManagement.Read.Directory')
+            } }
+            Mock Connect-MgGraph
+            $definition = Get-ProjectValidationDefinition | Where-Object id -eq 'context.cached-sessions'
+            $result = & $definition.action
+            $result.status | Should -Be 'fail'
+            $result.actual.failureCode | Should -Be 'context.graphClientMismatch'
+            Should -Invoke Connect-MgGraph -Times 0 -Exactly
+        }
+    }
+
     It 'derives a missing tenant from the exact configured subscription for Graph and report use without persisting it' {
         Remove-Item Env:AZURE_TENANT_ID -ErrorAction SilentlyContinue
         InModuleScope Deployment.Validation {

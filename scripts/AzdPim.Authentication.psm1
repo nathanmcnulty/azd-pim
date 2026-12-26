@@ -40,10 +40,11 @@ function Get-AzdPimGraphClientId {
     param([string] $ClientId = $env:AZD_PIM_GRAPH_CLIENT_ID)
 
     $parsed = [guid]::Empty
-    if (-not [guid]::TryParse($ClientId, [ref] $parsed) -or $parsed -in @(
-        [guid]::Empty, [guid]'14d82eec-204b-4c2f-b7e8-296a70dab67e'
-    )) {
-        throw 'Set AZD_PIM_GRAPH_CLIENT_ID to the application (client) ID of the PIM delegated Graph app registration.'
+    if (-not [guid]::TryParse($ClientId, [ref] $parsed) -or $parsed -eq [guid]::Empty) {
+        throw 'Set AZD_PIM_GRAPH_CLIENT_ID to the nonempty application (client) GUID of the PIM delegated Graph app registration.'
+    }
+    if ($parsed -eq [guid]'14d82eec-204b-4c2f-b7e8-296a70dab67e') {
+        throw 'Set AZD_PIM_GRAPH_CLIENT_ID or -ExpectedClientId to your PIM app registration. The shared Microsoft Graph PowerShell SDK app ID is reserved.'
     }
     return $parsed
 }
