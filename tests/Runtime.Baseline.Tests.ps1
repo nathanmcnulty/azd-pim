@@ -102,3 +102,24 @@ Describe 'Supported PowerShell and Pester baseline' {
         }
     }
 }
+
+Describe 'Node.js poller toolchain' {
+    It 'selects the latest 26.x patch before installing the poller in <workflowName>' -ForEach @(
+        @{ workflowName = 'validate.yml' }
+        @{ workflowName = 'release-attestation.yml' }
+    ) {
+        $workflow = Get-Content -LiteralPath (Join-Path $script:repositoryRoot ".github/workflows/$workflowName") -Raw
+        $selector = [regex]::Matches($workflow, "(?m)^ +node-version: '26\.x'\r?\n +check-latest: true\r?$")
+        $selector.Count | Should -Be 1
+        $selector[0].Index | Should -BeLessThan $workflow.IndexOf('run: npm ci')
+    }
+
+    It 'keeps local Node selection and both first-party engine declarations on major 26' {
+        (Get-Content -LiteralPath (Join-Path $script:repositoryRoot '.nvmrc') -Raw).Trim() | Should -BeExactly '26'
+        $poller = Join-Path $script:repositoryRoot 'src/pim-notification-poller'
+        $manifest = Get-Content -LiteralPath (Join-Path $poller 'package.json') -Raw | ConvertFrom-Json -AsHashtable
+        $lock = Get-Content -LiteralPath (Join-Path $poller 'package-lock.json') -Raw | ConvertFrom-Json -AsHashtable
+        $manifest.engines.node | Should -BeExactly '26.x'
+        $lock.packages[''].engines.node | Should -BeExactly $manifest.engines.node
+    }
+}
