@@ -1,4 +1,4 @@
-"""Generate the PIM GUI release asset for a verified existing tag."""
+"""Generate the solution GUI release asset for a verified existing tag."""
 import json
 import os
 import re
