@@ -404,12 +404,99 @@ Describe 'optional workflow infrastructure contracts' {
         $poller | Should -Match "title: 'Audit event ID'"
         $poller | Should -Match 'currentEtag = await writeState'
     }
+}
 
-    It 'stages only the Function runtime files before creating the deployment archive' {
-        $optional = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/AzdPim.Optional.psm1') -Raw
+Describe 'polling Function remote-build package' {
+    BeforeEach {
+        # Exercise an extracted install without Git and without touching the real project.
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        $scripts = New-Item -ItemType Directory -Path (Join-Path $root 'scripts') -Force
+        $modulePath = Join-Path $scripts.FullName 'FixturePublisher.psm1'
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../scripts/AzdPim.Optional.psm1') -Destination $modulePath
+        $publisher = Import-Module $modulePath -PassThru -Force
+        $poller = Join-Path $root 'src/pim-notification-poller'
+        $members = @('host.json', 'package-lock.json', 'package.json', 'src/index.js')
+        New-Item -ItemType Directory -Path (Join-Path $poller 'src') -Force | Out-Null
+        foreach ($member in $members) {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../src/pim-notification-poller/$member") -Destination (Join-Path $poller $member)
+        }
+        $probe = @{ calls = [Collections.Generic.List[string]]::new(); files = @(); archive = $null }
 
-        $optional | Should -Match 'foreach \(\$file in @\(''host.json'', ''package.json'', ''package-lock.json''\)\)'
-        $optional | Should -Match 'Copy-Item -LiteralPath \(Join-Path \$sourcePath ''src''\)'
-        $optional | Should -Not -Match 'Compress-Archive -Path \(Join-Path \$sourcePath ''\*''\)'
+        function Invoke-FixturePublisher {
+            & $publisher {
+                param($Probe)
+                function Grant-AzdPimGraphApplicationPermission {
+                    param($PrincipalId, $PermissionValue)
+                    $Probe.calls.Add("grant $PrincipalId $PermissionValue")
+                }
+                function az {
+                    $Probe.calls.Add('cli')
+                    $Probe.archive = $args[[array]::IndexOf($args, '--src') + 1]
+                    $Probe.arguments = $args
+                    $zip = [IO.Compression.ZipFile]::OpenRead($Probe.archive)
+                    try {
+                        $Probe.files = foreach ($entry in $zip.Entries) {
+                            $stream = $entry.Open()
+                            try {
+                                [pscustomobject]@{
+                                    Path = $entry.FullName
+                                    Hash = (Get-FileHash -InputStream $stream).Hash
+                                    Mode = ($entry.ExternalAttributes -shr 16) -band 0xffff
+                                }
+                            } finally { $stream.Dispose() }
+                        }
+                    } finally { $zip.Dispose() }
+                    throw 'Synthetic ZIP captured'
+                }
+                Publish-AzdPimPollingFunction -FunctionAppName app -FunctionPrincipalId principal -ResourceGroupName group
+            } $probe
+        }
+    }
+
+    AfterEach { Remove-Module $publisher -Force }
+
+    It 'ships exactly the four original runtime files with leftovers = <Dirty>' -ForEach @(@{ Dirty = $false }, @{ Dirty = $true }) {
+        if ($Dirty) {
+            foreach ($extra in 'local.settings.json','testResults.xml','coverage/lcov.info','src/index.js.bak',
+                'src/settings.local.json','node_modules/fixture/index.js','dist/output.js','test/index.test.js') {
+                $path = Join-Path $poller $extra
+                New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null
+                Set-Content -LiteralPath $path -Value 'synthetic'
+            }
+        }
+        { Invoke-FixturePublisher } | Should -Throw '*Synthetic ZIP captured*'
+        $probe.calls | Should -BeExactly @('grant principal AuditLog.Read.All', 'cli')
+        $probe.arguments | Should -BeExactly @('functionapp','deployment','source','config-zip',
+            '--resource-group','group','--name','app','--src',$probe.archive,'--build-remote','true','--output','none')
+        @($probe.files.Path | Sort-Object) | Should -BeExactly $members
+        foreach ($file in $probe.files) {
+            $file.Hash | Should -BeExactly (Get-FileHash -LiteralPath (Join-Path $poller $file.Path)).Hash
+            if (!$IsWindows) { $file.Mode | Should -Be ([Convert]::ToInt32('100644', 8)) }
+        }
+        Test-Path -LiteralPath $probe.archive | Should -BeFalse
+    }
+
+    It 'fails before grant or CLI when <_> is missing' -ForEach @('host.json','package.json','package-lock.json','src/index.js') {
+        Remove-Item -LiteralPath (Join-Path $poller $_)
+        { Invoke-FixturePublisher } | Should -Throw -ErrorId 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand'
+        $probe.calls.Count | Should -Be 0
+    }
+
+    It 'rejects a directory substituted for a file before granting access' {
+        $path = Join-Path $poller 'src/index.js'
+        Remove-Item -LiteralPath $path
+        New-Item -ItemType Directory -Path $path | Out-Null
+        { Invoke-FixturePublisher } | Should -Throw '*Invalid poller runtime file*'
+        $probe.calls.Count | Should -Be 0
+    }
+
+    if (!$IsWindows) {
+        It 'rejects a linked runtime input before granting access' {
+            $path = Join-Path $poller 'src/index.js'
+            Remove-Item -LiteralPath $path
+            New-Item -ItemType SymbolicLink -Path $path -Target (Join-Path $poller 'host.json') | Out-Null
+            { Invoke-FixturePublisher } | Should -Throw '*Invalid poller runtime file*'
+            $probe.calls.Count | Should -Be 0
+        }
     }
 }

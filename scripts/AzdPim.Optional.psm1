@@ -111,28 +111,49 @@ function Publish-AzdPimPollingFunction {
         [Parameter(Mandatory)] [string] $ResourceGroupName
     )
 
-    Grant-AzdPimGraphApplicationPermission -PrincipalId $FunctionPrincipalId -PermissionValue 'AuditLog.Read.All' | Out-Null
-
     $projectRoot = Split-Path -Parent $PSScriptRoot
     $sourcePath = Join-Path $projectRoot 'src/pim-notification-poller'
-    $artifactDirectory = Join-Path $projectRoot '.azure/artifacts'
-    $artifactPath = Join-Path $artifactDirectory 'pim-notification-poller.zip'
-    $stagingPath = Join-Path $artifactDirectory 'pim-notification-poller'
-    New-Item -ItemType Directory -Path $artifactDirectory -Force | Out-Null
-    if (Test-Path -LiteralPath $artifactPath) { Remove-Item -LiteralPath $artifactPath -Force }
-    try {
-        if (Test-Path -LiteralPath $stagingPath) { Remove-Item -LiteralPath $stagingPath -Recurse -Force }
-        New-Item -ItemType Directory -Path $stagingPath -Force | Out-Null
-        foreach ($file in @('host.json', 'package.json', 'package-lock.json')) {
-            Copy-Item -LiteralPath (Join-Path $sourcePath $file) -Destination (Join-Path $stagingPath $file) -Force
+    $runtimeFiles = @('host.json', 'package.json', 'package-lock.json', 'src/index.js')
+    foreach ($directory in 'src', 'src/pim-notification-poller', 'src/pim-notification-poller/src') {
+        $item = Get-Item -LiteralPath (Join-Path $projectRoot $directory) -Force -ErrorAction Stop
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Invalid poller directory: $directory"
         }
-        Copy-Item -LiteralPath (Join-Path $sourcePath 'src') -Destination (Join-Path $stagingPath 'src') -Recurse -Force
-        Compress-Archive -Path (Join-Path $stagingPath '*') -DestinationPath $artifactPath -CompressionLevel Optimal
+    }
+    foreach ($file in $runtimeFiles) {
+        $item = Get-Item -LiteralPath (Join-Path $sourcePath $file) -Force -ErrorAction Stop
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            (-not $IsWindows -and $item.UnixStat.ItemType -ne 'File')) {
+            throw "Invalid poller runtime file: $file"
+        }
+    }
+
+    # Finish the exact remote-build input before granting access. Source installs need no Git metadata.
+    $artifactDirectory = [IO.Directory]::CreateTempSubdirectory('azd-pim-')
+    $artifactPath = Join-Path $artifactDirectory.FullName 'pim-notification-poller.zip'
+    try {
+        $zip = [IO.Compression.ZipFile]::Open($artifactPath, 'Create')
+        try {
+            foreach ($file in $runtimeFiles) {
+                # Match Compress-Archive's readable ZIP entries even for private source copies.
+                $inputStream = [IO.File]::OpenRead((Join-Path $sourcePath $file))
+                try {
+                    $outputStream = $zip.CreateEntry($file).Open()
+                    try { $inputStream.CopyTo($outputStream) }
+                    finally { $outputStream.Dispose() }
+                } finally {
+                    $inputStream.Dispose()
+                }
+            }
+        } finally {
+            $zip.Dispose()
+        }
+
+        Grant-AzdPimGraphApplicationPermission -PrincipalId $FunctionPrincipalId -PermissionValue 'AuditLog.Read.All' | Out-Null
         az functionapp deployment source config-zip --resource-group $ResourceGroupName --name $FunctionAppName --src $artifactPath --build-remote true --output none
         if ($LASTEXITCODE -ne 0) { throw "One Deploy failed for Flex Consumption Function App '$FunctionAppName'." }
     } finally {
-        if (Test-Path -LiteralPath $artifactPath) { Remove-Item -LiteralPath $artifactPath -Force }
-        if (Test-Path -LiteralPath $stagingPath) { Remove-Item -LiteralPath $stagingPath -Recurse -Force }
+        Remove-Item -LiteralPath $artifactDirectory.FullName -Recurse -Force
     }
     Write-Host "Published the Microsoft Graph PIM activation poller to $FunctionAppName."
 }
