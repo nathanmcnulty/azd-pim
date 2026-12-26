@@ -12,6 +12,6 @@
     "@azure/functions": "4.17.1"
   },
   "engines": {
-    "node": ">=22"
+    "node": "26.x"
   }
 }

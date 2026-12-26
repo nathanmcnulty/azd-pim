@@ -6,6 +6,10 @@ The workflow runs the same repository checks and builds deterministic source and
 
 The deployment ZIP contains the azd template, scripts, infrastructure, contracts, documentation, and optional Function source. It excludes workflows and tests. The source ZIP is the deterministic Git archive of the tagged commit. The publisher rechecks the exact tag object after approval, checks the same-run artifact ID, recomputes checksums, compares both ZIPs with fresh archives of the tagged commit, and verifies provenance for every file before publishing.
 
+## Poller qualification
+
+The validation and release jobs select the latest Node.js 26.x patch. Record the Node.js and npm versions used for validation. The [poller host dependency](notification-contracts.md#polling-runtime-boundary) must match the packaged engine before release. The current pinned FC1 runtime is incompatible with this candidate. Keep release on hold pending component sync and combined qualification.
+
 ## Release checklist
 
 1. Confirm the release commit is the current tip of `main` and has passed all required hosted checks.

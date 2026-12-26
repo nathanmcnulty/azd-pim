@@ -1,5 +1,15 @@
 # PIM notification contracts
 
+## Polling runtime boundary
+
+Use the latest Node.js 26.x LTS patch for local checks and CI. From the repository root, run `npm test --offline --prefix src/pim-notification-poller` after installing the locked packages. The callback fixture uses ephemeral loopback TLS and synthetic inputs.
+
+The optional FC1 deployment still selects Node.js 22. The local [component lock](../azd-components.lock.json) pins `flex-scheduled-poller-host` 0.1.0 at source revision `a79ed9ab9ae2ec10ff3d3c50a011d878c9524592`. Its [vendored host](../infra/vendor/Azd.FlexScheduledPoller/flex-scheduled-poller-host.bicep) fixes the runtime without a caller override. The pinned file SHA-256 is `1440b6e809c4642e3cf9af4cf3f50377a2cadfd9713e7c9e6e2e155a2d1bc70b`.
+
+The optional publisher copies the poller's `package.json` and `package-lock.json` into the remote-build ZIP. Their `26.x` engine range excludes the currently pinned host. **Hold deployment and release of this candidate** until a reviewed Node.js 26 host is adopted through the supported component sync and the combined consumer is qualified. Verify remote build, worker startup, identity, notification delivery, state and rollback separately. A local test run cannot establish the deployed version or delivery.
+
+## Notification schemas
+
 `azd-pim` consumes the version 1 notification envelope and delivery-result contracts from `azd-reference`. The exact schema revision and SHA-256 hashes are pinned in `azd-components.lock.json`; these files are portable wire contracts, not a shared renderer, dispatcher, or infrastructure module.
 
 ## Polling normalization
