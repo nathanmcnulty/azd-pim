@@ -96,6 +96,325 @@ Describe 'Bounded explicit application adoption' {
             return $calls.confirm -eq 1
         }
     }
+
+    Context 'Verified legacy application checkpoint' -Tag LegacyMigration {
+        BeforeAll {
+            # Tripwire deployment helpers even if a future resolver catches
+            # the provider exception. Instrument only the disposable copy.
+            $optional = Join-Path $scripts 'AzdPim.Optional.psm1'
+            $originalOptional = [IO.File]::ReadAllText($optional)
+            Add-Content -LiteralPath $optional -Value @'
+function Invoke-AzdPimGraphRequest { $global:legacyProviderCalls++; throw 'Unexpected Graph request.' }
+function Get-AzdPimGraphCollection { $global:legacyProviderCalls++; throw 'Unexpected lookup.' }
+function Invoke-AzdPimAzRest { $global:legacyProviderCalls++; throw 'Unexpected ARM request.' }
+function Set-AzdEnvironmentValue { $global:legacyProviderCalls++; throw 'Unexpected environment write.' }
+'@
+            function Invoke-LegacyCommit {
+                & $entry -LegacyMigration Commit -Decision $request -ReadEvidence $reader -Recheck $confirm
+            }
+
+            function Assert-LegacyRefusal($Outcome = 'failedBeforeCommit') {
+                $before = Get-StateHash
+                $response = Invoke-LegacyCommit
+                $response.Keys | Should -Be @('outcome')
+                $response.outcome | Should -BeExactly $Outcome
+                Get-StateHash | Should -BeExactly $before
+            }
+        }
+        AfterAll {
+            [IO.File]::WriteAllText($optional, $originalOptional)
+            Remove-Variable -Scope Global -Name legacyProviderCalls -ErrorAction SilentlyContinue
+        }
+        BeforeEach {
+            $global:legacyProviderCalls = 0
+            $request.resourceGroup = 'rg'
+            $request.reviewedRevision = '1' * 40
+            $request.sourceRevision = '2' * 64
+            $request.inputRevision = '3' * 64
+            $request.selectionRevision = '4' * 64
+            $request.deploymentSha256 = '5' * 64
+            $request.providerRevision = '6' * 64
+            foreach ($key in 'environment','resourceGroup','reviewedRevision','sourceRevision','inputRevision',
+                'selectionRevision','deploymentSha256','providerRevision','expectedStateSha256') {
+                $fixture[$key] = $request[$key]
+            }
+            $fixture.legacy = @{
+                AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID = $request.objectId
+                AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID = $request.clientId
+            }
+            $calls.approvals = 0
+            $calls.gets = 0
+            $calls.writes = 0
+            $calls.fenced = $false
+            $provider = {
+                param($Method, $Path)
+                if ($Method -cne 'GET') { $calls.writes++; throw 'No provider writes.' }
+                $calls.gets++
+                if ($Path -ceq $fixture.workflow.id) { return $fixture.workflow }
+                if ($Path -ceq "/applications/$($request.objectId)") { return $fixture.application }
+                throw 'Unexpected route.'
+            }
+            $reader = {
+                param($snapshot)
+                $calls.read++
+                $calls.snapshot = $snapshot
+                $projection = $fixture.Clone()
+                $projection.workflow = & $provider GET $snapshot.workflowResourceId
+                $projection.application = & $provider GET "/applications/$($snapshot.objectId)"
+                $projection
+            }
+            $confirm = {
+                param($snapshot)
+                $calls.confirm++
+                if ($calls.fenced -or -not $snapshot.IsReadOnly -or
+                    -not [object]::ReferenceEquals($snapshot, $calls.snapshot)) { return $false }
+                foreach ($key in $request.Keys) {
+                    if (-not $snapshot[$key].Equals($request[$key])) { return $false }
+                }
+                if ($snapshot.approved) {
+                    $calls.approvals++
+                    $calls.fenced = $true
+                }
+                return $true
+            }
+        }
+        AfterEach {
+            $global:legacyProviderCalls | Should -Be 0
+            $calls.writes | Should -Be 0
+            Get-ChildItem -LiteralPath $folder -Force -Filter '*.tmp' | Should -BeNullOrEmpty
+        }
+
+        It 'migrates an eligible project after one host confirmation and one locked PIM save' {
+            # Synthetic private loader for this known fixture only. No GUI review
+            # inputs, environment import, sign-in or lifecycle resolver.
+            $dotenv = Join-Path $folder '.env'
+            @(
+                "AZURE_ENV_NAME=$environment"
+                "AZURE_TENANT_ID=$($request.tenantId)"
+                "AZURE_SUBSCRIPTION_ID=$($request.subscriptionId)"
+                "AZURE_RESOURCE_GROUP=$($request.resourceGroup)"
+                "AZD_PIM_REVOCATION_LOGIC_APP_RESOURCE_ID=$($fixture.workflow.id)"
+                "AZD_PIM_REVOCATION_LOGIC_APP_PRINCIPAL_ID=$($fixture.workflow.identity.principalId)"
+                "AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID=$($request.objectId)"
+                "AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID=$($request.clientId)"
+            ) | Set-Content -LiteralPath $dotenv
+            $envHash = (Get-FileHash $dotenv).Hash
+            $request.inputRevision = $fixture.inputRevision = $envHash.ToLowerInvariant()
+            $pair = Get-Content $dotenv | Where-Object { $_ -match '^AZD_PIM_REVOCATION_APPLICATION_(OBJECT|CLIENT)_ID=' }
+            $fixture.legacy = ConvertFrom-StringData ($pair -join [Environment]::NewLine)
+            $request.objectId = $fixture.legacy.AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID
+            $request.clientId = $fixture.legacy.AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID
+            # Exercise the worker's JSON-decoded map shape at the host boundary.
+            $request = $request | ConvertTo-Json | ConvertFrom-Json -AsHashtable -DateKind String
+            $readMap = $reader
+            $reader = {
+                param($snapshot)
+                & $readMap $snapshot | ConvertTo-Json -Depth 8 | ConvertFrom-Json -AsHashtable -DateKind String
+            }
+            $common = Join-Path $scripts 'AzdPim.Common.psm1'
+            $source = [IO.File]::ReadAllText($common)
+            $global:legacySaves = 0
+            $instrument = 'if (-not $global:legacyArmed) { throw "Unconfirmed save" }; $global:legacySaves++; '
+            $guard = $confirm
+            $confirm = {
+                param($snapshot)
+                & /usr/bin/flock -n $project /bin/true
+                $calls.locked = $LASTEXITCODE
+                $global:legacyArmed = & $guard $snapshot
+                $global:legacyArmed
+            }
+            try {
+                $stage = '$Transaction.Stage($AdoptionBytes, $Intended)'
+                [IO.File]::WriteAllText($common, $source.Replace($stage, $instrument + $stage))
+                $response = Invoke-LegacyCommit
+                $response.outcome | Should -BeExactly 'ownershipRecorded'
+                $global:legacySaves | Should -Be 1
+            } finally {
+                [IO.File]::WriteAllText($common, $source)
+                Remove-Variable -Scope Global -Name legacySaves,legacyArmed -ErrorAction SilentlyContinue
+            }
+            $calls.read | Should -Be 1
+            $calls.gets | Should -Be 2
+            $calls.locked | Should -Be 1
+            $calls.confirm | Should -Be 1
+            $calls.approvals | Should -Be 1
+            (Get-FileHash $dotenv).Hash | Should -BeExactly $envHash
+            $response.Keys | Should -Be @('outcome','receipt')
+            $response.receipt.Keys | Should -Be @('applicationObjectId','applicationClientId','ownershipSource','stateSha256')
+            $response.receipt.applicationObjectId | Should -BeExactly $request.objectId
+            $response.receipt.applicationClientId | Should -BeExactly $request.clientId
+            $response.receipt.ownershipSource | Should -BeExactly 'legacyEnvironmentValidated'
+            $response.receipt.stateSha256 | Should -BeExactly (Get-StateHash)
+            $state = Get-Content $filePath -Raw | ConvertFrom-Json
+            $state.tenantId | Should -BeExactly $request.tenantId
+            $record = $state.optionalResources.sessionRevocation.application
+            $record.objectId | Should -BeExactly $request.objectId
+            $record.clientId | Should -BeExactly $request.clientId
+            $record.identifierUri | Should -BeExactly $fixture.application.identifierUris[0]
+            $record.ownershipSource | Should -BeExactly 'legacyEnvironmentValidated'
+            $record.configurationState | Should -BeExactly 'configured'
+            $record.recordedAt | Should -Be $state.updatedAt
+            [int][IO.File]::GetUnixFileMode($filePath) | Should -Be 0x180
+            Assert-LegacyRefusal
+            $calls.read | Should -Be 1
+        }
+
+        It 'refuses changed or ambiguous evidence at commit (<_>)' -ForEach @(
+            'object','client','sameName','wrongType','token','uri','audience','legacyObject','legacyClient',
+            'missingObject','missingClient','newInstall','reviewOnly','noLegacyMap','extraSelector','principal','workflow','hostname','operatorAccount',
+            'tenantId','subscriptionId','environment','resourceGroup','reviewedRevision','sourceRevision',
+            'inputRevision','selectionRevision','deploymentSha256','providerRevision','missingProof','expectedStateSha256',
+            'wrongCase','array','extra','wrongApi','psobject','duplicate','scalarUri','missingOutput'
+        ) {
+            switch ($_) {
+                object { $fixture.application.id = $other }
+                client { $fixture.application.appId = $other }
+                sameName { $fixture.application = @{ id = $other; displayName = 'pim-example' } }
+                wrongType { $fixture.application['@odata.type'] = '#microsoft.graph.servicePrincipal' }
+                token { $fixture.application.api.requestedAccessTokenVersion = '2' }
+                uri { $fixture.application.identifierUris += 'api://elsewhere' }
+                audience { $fixture.application.signInAudience = 'AzureADMultipleOrgs' }
+                legacyObject { $fixture.legacy.AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID = $other }
+                legacyClient { $fixture.legacy.AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID = $other }
+                missingObject { $fixture.legacy.Remove('AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID') }
+                missingClient { $fixture.legacy.Remove('AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID') }
+                newInstall { $fixture.legacy.Clear() }
+                reviewOnly { $fixture.legacy = @{ reviewObjectId = $request.objectId; reviewClientId = $request.clientId } }
+                noLegacyMap { $fixture.Remove('legacy') }
+                extraSelector { $fixture.legacy.reviewOnly = $request.clientId }
+                principal { $fixture.workflow.identity.principalId = $other }
+                workflow { $fixture.workflow.id += '-other' }
+                wrongCase { $fixture.legacy.Remove('AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID'); $fixture.legacy.azd_pim_revocation_application_object_id = $request.objectId }
+                array { $fixture.legacy.AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID = @($request.objectId) }
+                extra { $fixture.error = 'private data' }
+                wrongApi { $fixture.application.api.extra = 1 }
+                psobject { $fixture.workflow.identity = [pscustomobject]$fixture.workflow.identity }
+                duplicate { $reader = { $calls.read++; $fixture; $fixture } }
+                scalarUri { $fixture.application.identifierUris = $fixture.application.identifierUris[0] }
+                missingOutput { $fixture.workflow.identity.Remove('principalId') }
+                missingProof { $fixture.Remove('deploymentSha256') }
+                default { $fixture[$_] = 'a' * 64 }
+            }
+            Assert-LegacyRefusal
+            $calls.read | Should -Be 1
+            $calls.confirm | Should -Be 0
+            $calls.approvals | Should -Be 0
+        }
+
+        It 'blocks invalid decisions or existing state before provider reads (<_>)' -ForEach @(
+            'decline','stringApproval','expired','missingProof','blankProof','group','override','extraField',
+            'foreign','copied','owned','marker','coreOnly','empty','digest','stateLink','malformed'
+        ) {
+            $expected = 'failedBeforeCommit'
+            try {
+                switch ($_) {
+                    decline { $request.approved = $false; $expected = 'declined' }
+                    stringApproval { $request.approved = 'true' }
+                    expired { $request.expiresAt = '2000-01-01T00:00:00Z' }
+                    missingProof { $request.Remove('deploymentSha256') }
+                    blankProof { $fixture.deploymentSha256 = $request.deploymentSha256 = '0' * 64 }
+                    group { $request.resourceGroup = $fixture.resourceGroup = 'other' }
+                    override { $env:AZD_PIM_STATE_PATH = $filePath }
+                    extraField { $request.receipt = @{ ownershipSource = 'verifiedLegacyMigration' } }
+                    digest { $request.expectedStateSha256 = $fixture.expectedStateSha256 = 'a' * 64 }
+                    empty { [IO.File]::WriteAllBytes($filePath, @()) }
+                    malformed { Set-Content $filePath 'invalid' }
+                    stateLink {
+                        Set-Content "$filePath.copy" 'copy'
+                        New-Item -ItemType SymbolicLink -Path $filePath -Target "$filePath.copy" | Out-Null
+                    }
+                    default {
+                        $case = $_
+                        Set-ExistingState
+                        $saved = Get-Content $filePath -Raw | ConvertFrom-Json -AsHashtable
+                        switch ($case) {
+                            foreign { $saved.tenantId = $other }
+                            owned { $saved.optionalResources.sessionRevocation.application = @{ ownershipSource = 'explicitAdoption' } }
+                            marker { $saved.optionalResources.sessionRevocation.application = @{ ownershipSource = 'legacyEnvironmentValidated' } }
+                            coreOnly { $saved.Remove('optionalResources') }
+                        }
+                        $saved | ConvertTo-Json -Depth 10 | Set-Content $filePath
+                        $request.expectedStateSha256 = 'absent'
+                        if ($case -eq 'copied') { $request.expectedStateSha256 = $fixture.expectedStateSha256 = Get-StateHash }
+                    }
+                }
+                Assert-LegacyRefusal $expected
+                $calls.read | Should -Be 0
+                $calls.confirm | Should -Be 0
+            } finally { $env:AZD_PIM_STATE_PATH = $null }
+        }
+
+        It 'never routes a migration through implicit adoption or worker preview' {
+            (& $entry $request $reader $confirm).outcome | Should -BeExactly 'failedBeforeCommit'
+            foreach ($mode in 'Preview','commit','',$null,$true) {
+                (& $entry $request $reader $confirm -LegacyMigration $mode).outcome | Should -BeExactly 'failedBeforeCommit'
+            }
+            $calls.read | Should -Be 0
+            Get-StateHash | Should -BeExactly 'absent'
+        }
+
+        It 'requires one affirmative fresh host decision (<_>)' -ForEach 'cancel','restart','malformed','multiple','stale','error' {
+            $expected = 'failedBeforeCommit'
+            switch ($_) {
+                cancel { $confirm = { $false }; $expected = 'declined' }
+                restart { $calls.fenced = $true; $expected = 'declined' }
+                malformed { $confirm = { 'true' } }
+                multiple { $confirm = { $true; $true } }
+                stale { $confirm = { param($snapshot) $snapshot.inputRevision.Equals('other') }; $expected = 'declined' }
+                error { $confirm = { throw 'private detail' } }
+            }
+            Assert-LegacyRefusal $expected
+            $calls.approvals | Should -Be 0
+        }
+
+        It 'never overwrites a checkpoint appearing during final approval' {
+            $confirm = { Set-Content $filePath 'concurrent'; $true }
+            (Invoke-LegacyCommit).outcome | Should -BeExactly 'failedBeforeCommit'
+            Get-Content $filePath | Should -BeExactly 'concurrent'
+        }
+
+        It 'blocks stale standalone replacement and permits unrelated saves after migration' {
+            $response = Invoke-LegacyCommit
+            $response.outcome | Should -BeExactly 'ownershipRecorded'
+            try {
+                $env:AZD_PIM_STATE_PATH = $filePath
+                $module = Import-Module "$scripts/AzdPim.Common.psm1" -PassThru -Force
+                $stale = @{ schemaVersion = '1.1'; tenantId = $request.tenantId; contexts = @{} }
+                { Save-AzdPimState -State $stale } | Should -Throw
+                $changed = Get-AzdPimState
+                $changed.optionalResources.sessionRevocation.application.clientId = $other
+                { Save-AzdPimState -State $changed } | Should -Throw
+                Get-StateHash | Should -BeExactly $response.receipt.stateSha256
+                $current = Get-AzdPimState
+                $current.contexts | Add-Member -NotePropertyName privileged -NotePropertyValue 'saved'
+                Save-AzdPimState -State $current
+                (Get-AzdPimState).contexts.privileged | Should -BeExactly 'saved'
+            } finally {
+                $env:AZD_PIM_STATE_PATH = $null
+                Remove-Module -ModuleInfo $module -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        It 'withholds the receipt and leaves recovery armed after corrupted readback' {
+            $common = Join-Path $scripts 'AzdPim.Common.psm1'
+            $source = [IO.File]::ReadAllText($common)
+            $global:legacyCheckpoint = $filePath
+            try {
+                $fault = '[IO.File]::WriteAllText($global:legacyCheckpoint, "changed"); $Transaction.Confirm()'
+                [IO.File]::WriteAllText($common, $source.Replace('$Transaction.Confirm()', $fault))
+                $result = Invoke-LegacyCommit
+                $result.Keys | Should -Be @('outcome')
+                $result.outcome | Should -BeExactly 'commitUncertain'
+                $calls.fenced | Should -BeTrue
+                Get-Content $filePath | Should -BeExactly 'changed'
+                $calls.approvals | Should -Be 1
+            } finally {
+                [IO.File]::WriteAllText($common, $source)
+                Remove-Variable -Scope Global -Name legacyCheckpoint
+            }
+        }
+    }
+
     It 'rejects UTF-8 expansion before evidence, approval or staging' {
         Set-ExistingState
         $state = Get-Content -LiteralPath $filePath -Raw | ConvertFrom-Json -AsHashtable

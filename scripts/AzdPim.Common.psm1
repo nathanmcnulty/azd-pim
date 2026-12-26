@@ -270,15 +270,16 @@ function Open-AzdPimCheckpoint {
     return [AzdPim.Checkpoint]::new($root, $Approval.environment, $Approval.expectedStateSha256)
 }
 
-function Get-AzdPimExplicitApplication {
-    param([AllowNull()] [object] $State)
+function Get-AzdPimRecordedApplication {
+    param([AllowNull()] [object] $State, [switch] $IncludeLegacy)
 
     foreach ($key in 'optionalResources', 'sessionRevocation', 'application') {
         if ($null -eq $State -or $null -eq $State.PSObject.Properties[$key]) { return }
         $State = $State.PSObject.Properties[$key].Value
     }
     if ($null -ne $State -and $State.PSObject.Properties['ownershipSource'] -and
-        $State.ownershipSource -eq 'explicitAdoption') { return $State }
+        ($State.ownershipSource -eq 'explicitAdoption' -or
+         ($IncludeLegacy -and $State.ownershipSource -eq 'legacyEnvironmentValidated'))) { return $State }
 }
 
 function Open-AzdPimStandaloneCheckpoint {
@@ -304,13 +305,18 @@ function Open-AzdPimStandaloneCheckpoint {
 function Assert-AzdPimStandaloneOwnership {
     param([AllowNull()] [object] $Current, [object] $Proposed, [AllowNull()] [object] $Next, [AllowNull()] [object] $Transaction)
 
-    $prior = Get-AzdPimExplicitApplication $Current
+    # An ordinary deployment may still originate a legacy migration. Once
+    # recorded, a stale writer under the same project lock must preserve it.
+    $prior = Get-AzdPimRecordedApplication $Current -IncludeLegacy:($null -ne $Transaction)
+    if ($null -ne $prior -and $prior.ownershipSource -eq 'legacyEnvironmentValidated') {
+        $Next = Get-AzdPimRecordedApplication $Proposed -IncludeLegacy
+    }
     if ($null -eq $prior -and $null -eq $Next) { return }
     if ($null -eq $Transaction -or $null -eq $prior -or $null -eq $Next -or
         -not $Current.tenantId.Equals($Proposed.tenantId) -or -not $prior.objectId.Equals($Next.objectId) -or
         -not $prior.clientId.Equals($Next.clientId) -or -not $prior.identifierUri.Equals($Next.identifierUri) -or
         -not $prior.ownershipSource.Equals($Next.ownershipSource)) {
-        throw 'Standalone save cannot replace or redirect explicit application ownership.'
+        throw 'Standalone save cannot replace or redirect recorded application ownership.'
     }
 }
 
@@ -337,7 +343,7 @@ function Save-AzdPimState {
     try {
         if ($null -eq $Transaction) {
             $path = [IO.Path]::GetFullPath((Get-AzdPimStatePath))
-            $next = Get-AzdPimExplicitApplication $proposed
+            $next = Get-AzdPimRecordedApplication $proposed
             $owned = Open-AzdPimStandaloneCheckpoint -Path $path -ExplicitOwnership ($null -ne $next)
             if ($null -ne $owned) {
                 $Transaction = $owned
