@@ -67,7 +67,7 @@ Describe 'owned selected-role pilot wrapper' {
 
     It 'does not fall back after owned read failure and releases the module context' {
         $transport.Fail = $true
-        { New-AzdPimOwnedPlan -Configuration $configuration -Context $transport -State $state } | Should -Throw '*synthetic owned transport failure*'
+        { New-AzdPimOwnedPlan -Configuration $configuration -Context $transport -State $state } | Should -Throw '*collection request failed on page 1*'
         $transport.Calls.Count | Should -Be 1
         InModuleScope AzdPim.Graph { $script:PilotContext | Should -BeNullOrEmpty }
         $transport.Fail = $false
