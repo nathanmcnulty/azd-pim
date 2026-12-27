@@ -114,7 +114,7 @@ Describe 'azd-pim exact cached context validation' {
         Remove-Item Env:AZURE_TENANT_ID, Env:AZURE_SUBSCRIPTION_ID -ErrorAction SilentlyContinue
     }
 
-    It 'accepts one exact azd, Azure CLI, and Graph context without connecting' {
+    It 'validates the configured subscription when the same operator and tenant have a different CLI default' {
         InModuleScope Deployment.Validation {
             Mock Import-AzdEnvironment
             Mock Get-Module {
@@ -127,12 +127,19 @@ Describe 'azd-pim exact cached context validation' {
                 Scopes = @('RoleManagement.Read.Directory')
             } }
             Mock az {
-                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
+                $global:LASTEXITCODE = 0
+                '{"id":"cccccccc-cccc-cccc-cccc-cccccccccccc","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
             }
+            Mock az {
+                $global:LASTEXITCODE = 0
+                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
+            } -ParameterFilter { $args[0] -eq 'account' -and $args[1] -eq 'show' -and $args[2] -eq '--subscription' -and $args[3] -eq $env:AZURE_SUBSCRIPTION_ID }
+            Mock Connect-MgGraph
 
             { Initialize-AzdPimValidationContext } | Should -Not -Throw
-            Should -Invoke az -Times 2 -Exactly
+            Should -Invoke az -Times 1 -Exactly
             Should -Invoke Get-MgContext -Times 1 -Exactly
+            Should -Invoke Connect-MgGraph -Times 0 -Exactly
         }
     }
 
@@ -143,8 +150,12 @@ Describe 'azd-pim exact cached context validation' {
             Mock Import-Module
             Mock az {
                 $global:LASTEXITCODE = 0
-                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
+                '{"id":"cccccccc-cccc-cccc-cccc-cccccccccccc","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"foreign@example.test"}}'
             }
+            Mock az {
+                $global:LASTEXITCODE = 0
+                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
+            } -ParameterFilter { $args -contains '--subscription' -and $args -contains $env:AZURE_SUBSCRIPTION_ID }
             Mock Get-MgContext { [pscustomobject] @{
                 TenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
                 Environment = 'Global'; AuthType = 'Delegated'; Account = 'foreign@example.test'
@@ -181,7 +192,7 @@ Describe 'azd-pim exact cached context validation' {
             Initialize-AzdPimValidationContext
 
             $env:AZURE_TENANT_ID | Should -Be 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
-            Should -Invoke az -Times 2 -Exactly
+            Should -Invoke az -Times 1 -Exactly
             Should -Invoke Get-MgContext -Times 1 -Exactly
             Should -Invoke Set-AzdEnvironmentValue -Times 0 -Exactly
         }
@@ -192,7 +203,7 @@ Describe 'azd-pim exact cached context validation' {
         $validationModule | Should -Not -Match 'azd\s+env\s+set[\s\S]*AZURE_TENANT_ID|Set-AzdEnvironmentValue[\s\S]*AZURE_TENANT_ID'
     }
 
-    It 'rejects an explicit tenant that differs from the configured and active subscription tenant' {
+    It 'rejects an explicit tenant that differs from the configured subscription tenant' {
         InModuleScope Deployment.Validation {
             Mock Import-AzdEnvironment
             Mock az {
@@ -223,30 +234,20 @@ Describe 'azd-pim exact cached context validation' {
 
     It 'rejects invalid or missing Azure CLI subscription context data' {
         InModuleScope Deployment.Validation {
-            $script:azCalls = 0
             Mock Import-AzdEnvironment
             Mock az {
                 $global:LASTEXITCODE = 0
-                $script:azCalls++
-                if ($script:azCalls -eq 1) {
-                    return '{"id":"not-a-guid","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
-                }
-                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
+                '{"id":"not-a-guid","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}'
             }
 
             { Initialize-AzdPimValidationContext } | Should -Throw '*without valid GUIDs*'
 
-            $script:azCalls = 0
             Mock az {
                 $global:LASTEXITCODE = 0
-                $script:azCalls++
-                if ($script:azCalls -eq 1) {
-                    return '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
-                }
                 ''
             }
 
-            { Initialize-AzdPimValidationContext } | Should -Throw '*active Azure CLI context could not be read*'
+            { Initialize-AzdPimValidationContext } | Should -Throw '*configured Azure subscription could not be read*'
         }
     }
 
@@ -267,18 +268,20 @@ Describe 'azd-pim exact cached context validation' {
 
             Mock Get-MgContext { [pscustomobject] @{ TenantId = 'not-a-guid' } }
             { Initialize-AzdPimValidationContext } | Should -Throw '*Microsoft Graph tenant context does not match*'
+
+            Mock Get-MgContext { [pscustomobject] @{
+                TenantId = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
+                Environment = 'Global'; AuthType = 'Delegated'; Account = 'admin@example.test'
+            } }
+            { Initialize-AzdPimValidationContext } | Should -Throw '*Microsoft Graph tenant context does not match*'
         }
     }
 
-    It 'rejects an active subscription mismatch even when the tenant matches' {
+    It 'rejects a different subscription returned for the configured ID even when the tenant matches' {
         InModuleScope Deployment.Validation {
-            $script:azCalls = 0
             Mock Import-AzdEnvironment
             Mock az {
-                $script:azCalls++
-                if ($script:azCalls -eq 1) {
-                    return '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
-                }
+                $global:LASTEXITCODE = 0
                 '{"id":"cccccccc-cccc-cccc-cccc-cccccccccccc","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
             }
 
@@ -409,6 +412,38 @@ Describe 'optional workflow and delivery boundaries' {
 
             $result.status | Should -Be 'info'
             Should -Invoke az -Times 0 -Exactly
+        }
+    }
+
+    It 'scopes optional Azure reads and avoids querying a resource ID in another subscription' {
+        InModuleScope Deployment.Validation {
+            $definition = Get-ProjectValidationDefinition | Where-Object id -eq 'infrastructure.optional-workflows'
+            $script:ValidationConfiguration = [pscustomobject] @{ Mode = 'enforced' }
+            $subscription = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+            $resourceId = "/subscriptions/$subscription/resourceGroups/rg-test/providers/Microsoft.Logic/workflows/pim-test"
+            $previousSubscription = $env:AZURE_SUBSCRIPTION_ID
+            try {
+                $env:AZURE_SUBSCRIPTION_ID = $subscription
+                Mock Get-AzdPimOptionalResourceId { $resourceId }
+                Mock az {
+                    if (($args -join ' ') -ne "resource show --ids $resourceId --subscription $subscription --query id --only-show-errors --output tsv") {
+                        throw 'Azure read did not use the configured subscription and resource ID.'
+                    }
+                    $global:LASTEXITCODE = 0
+                    $resourceId
+                }
+
+                (& $definition.action).status | Should -Be 'pass'
+                Should -Invoke az -Times 1 -Exactly
+
+                Mock Get-AzdPimOptionalResourceId { $resourceId.Replace($subscription, 'cccccccc-cccc-cccc-cccc-cccccccccccc') }
+                $result = & $definition.action
+                $result.status | Should -Be 'fail'
+                $result.actual.failureCode | Should -Be 'infrastructure.optionalResourceReadFailed'
+                Should -Invoke az -Times 1 -Exactly
+            } finally {
+                $env:AZURE_SUBSCRIPTION_ID = $previousSubscription
+            }
         }
     }
 

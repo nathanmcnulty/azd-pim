@@ -17,7 +17,9 @@
 
 If a cached session is missing or belongs to another tenant, use the normal operating-system broker or browser sign-in and rerun the command. Device-code flow is not used.
 
-`AZURE_SUBSCRIPTION_ID` is required. When a normal azd environment does not contain `AZURE_TENANT_ID`, validation derives the tenant from that configured subscription only after Azure CLI proves the same subscription and tenant are active. The derived value exists only in the validation process; it is not written back to the azd environment.
+`AZURE_SUBSCRIPTION_ID` is required. Validation explicitly scopes Azure reads to that subscription, so the Azure CLI default can point elsewhere. Optional Azure resource IDs must belong to the configured subscription.
+
+The cached Microsoft Graph session must use the same tenant and delegated user as the Azure CLI account for the configured subscription and include the scopes required by the PIM configuration. An explicit `AZURE_TENANT_ID` must match that subscription's tenant. If the setting is absent, validation derives it from the configured subscription and keeps it in the validation process only.
 
 ## Plan and enforced configurations
 
