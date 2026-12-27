@@ -16,14 +16,40 @@ Describe 'Supported PowerShell and Pester baseline' {
         }
     }
 
-    It 'qualifies and records Pester 6.2.0 in validation and release builds' {
+    It 'uses the shared dependency setup before validation and release tests' {
+        $setup = 'run: ./.github/scripts/Install-TestDependencies.ps1'
+        $validation = 'run: ./scripts/Test-Repository.ps1 -PesterVersion 6.2.0'
         foreach ($name in 'validate.yml', 'release-attestation.yml') {
             $workflow = Get-Content -LiteralPath (Join-Path $script:repositoryRoot ".github/workflows/$name") -Raw
-            $workflow | Should -Match 'Install-Module Pester -RequiredVersion 6\.2\.0 -Force -Scope CurrentUser'
-            $workflow | Should -Match 'run: ./scripts/Test-Repository\.ps1 -PesterVersion 6\.2\.0'
+            $workflow.IndexOf($setup) | Should -BeGreaterOrEqual 0
+            $workflow.IndexOf($validation) | Should -BeGreaterThan $workflow.IndexOf($setup)
             $workflow | Should -Match "PSVersionTable\.PSVersion -ne \[version\]'7\.6\.6'"
-            $workflow | Should -Not -Match 'Pester[^\r\n]*5\.7'
+            $workflow | Should -Not -Match 'Pester[^\r\n]*5\.7|Install-Module (Pester|Microsoft\.Graph\.Authentication)'
         }
+    }
+
+    It 'installs the pinned test modules and stops if Pester installation fails: <FailPester>' -ForEach @(
+        @{ FailPester = $false },
+        @{ FailPester = $true }
+    ) {
+        Mock Install-Module {}
+        if ($FailPester) {
+            Mock Install-Module { throw 'Controlled installation failure' } -ParameterFilter { $Name -eq 'Pester' }
+        }
+        $setup = Join-Path $script:repositoryRoot '.github/scripts/Install-TestDependencies.ps1'
+        if ($FailPester) {
+            { & $setup } | Should -Throw '*Controlled installation failure*'
+        } else {
+            & $setup
+        }
+        Should -Invoke Install-Module -Exactly -Times 1 -ParameterFilter {
+            $Name -eq 'Pester' -and $RequiredVersion -eq '6.2.0' -and $Scope -eq 'CurrentUser' -and $Force
+        }
+        $graphInstalls = if ($FailPester) { 0 } else { 1 }
+        Should -Invoke Install-Module -Exactly -Times $graphInstalls -ParameterFilter {
+            $Name -eq 'Microsoft.Graph.Authentication' -and $RequiredVersion -eq '2.42.0' -and $Scope -eq 'CurrentUser' -and $Force
+        }
+        Should -Invoke Install-Module -Exactly -Times (1 + $graphInstalls)
     }
 
     It 'requires Pester 6.2 or later and records local selected versions' {

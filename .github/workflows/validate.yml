@@ -46,10 +46,7 @@ jobs:
           }
 
       - name: Install PowerShell test dependencies
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Install-Module Pester -RequiredVersion 6.2.0 -Force -Scope CurrentUser
-          Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.42.0 -Force -Scope CurrentUser
+        run: ./.github/scripts/Install-TestDependencies.ps1
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
