@@ -16,15 +16,17 @@ class SolutionReleaseTests(unittest.TestCase):
         commands = {
             ("rev-parse", "--verify", "HEAD^{commit}"): head,
             ("rev-parse", "--verify", f"refs/tags/v{version}^{{commit}}"): tag,
+            ("show", f"{REVISION}:azure.yaml"): "metadata:\n  template: azd-pim@1.2.0",
+            ("show", "refs/tags/v1.1.0:azure.yaml"): "metadata:\n  template: azd-pim@1.1.0",
             ("tag", "--list", "v*"): tags,
             ("merge-base", "--is-ancestor", "refs/tags/v1.1.0", REVISION): "",
-            ("diff", "--name-only", "refs/tags/v1.1.0", REVISION): changed,
+            ("diff", "--no-renames", "--name-only", "-z", "refs/tags/v1.1.0", REVISION): changed,
         }
         with patch.dict(RELEASE.__globals__, git=lambda *args: commands[args]):
             return RELEASE(version, REVISION, impact, "Migration notes")
 
     def test_excludes_existing_release_tag_and_preserves_impact_detection(self):
-        result = self.manifest(changed="azd-permissions.json\ninfra/main.bicep")
+        result = self.manifest(changed="azd-permissions.json\0infra/main.bicep\0")
         self.assertEqual(result, {"schemaVersion": 1, "version": "1.2.0", "transitions": [{
             "from": "1.1.0", "breaking": False, "permissionsChanged": True,
             "configurationChanged": True, "notes": "Migration notes",
