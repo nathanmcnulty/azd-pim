@@ -20,8 +20,6 @@ Describe 'Supported PowerShell and Pester baseline' {
         foreach ($name in 'validate.yml', 'release-attestation.yml') {
             $workflow = Get-Content -LiteralPath (Join-Path $script:repositoryRoot ".github/workflows/$name") -Raw
             $workflow | Should -Match 'Install-Module Pester -RequiredVersion 6\.2\.0 -Force -Scope CurrentUser'
-            $workflow | Should -Match 'Import-Module Pester -RequiredVersion 6\.2\.0 -Force -ErrorAction Stop'
-            $workflow | Should -Match 'Get-Module Pester'
             $workflow | Should -Match 'run: ./scripts/Test-Repository\.ps1 -PesterVersion 6\.2\.0'
             $workflow | Should -Match "PSVersionTable\.PSVersion -ne \[version\]'7\.6\.6'"
             $workflow | Should -Not -Match 'Pester[^\r\n]*5\.7'

@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [ValidateScript({ $_ -ge [version] '6.2.0' })]
-    [version] $PesterVersion
+    [version] $PesterVersion,
+    [switch] $RestoreOnline
 )
 
 Set-StrictMode -Version Latest
@@ -63,8 +64,9 @@ if ($null -eq $pesterResult -or $pesterResult.Result -ne 'Passed' -or $pesterRes
 }
 
 Write-Host 'Checking and testing the polling Function with local Node dependencies.'
-Assert-NativeSucceeded -Tool 'npm ci --offline' -Action {
-    & npm ci --offline --ignore-scripts --prefix $pollerRoot
+$restoreOptions = @(if (-not $RestoreOnline) { '--offline' })
+Assert-NativeSucceeded -Tool 'npm ci' -Action {
+    & npm ci @restoreOptions --ignore-scripts --prefix $pollerRoot
 }
 Assert-NativeSucceeded -Tool 'node --check' -Action {
     & node --check (Join-Path $pollerRoot 'src/index.js')

@@ -49,8 +49,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Install-Module Pester -RequiredVersion 6.2.0 -Force -Scope CurrentUser
-          Import-Module Pester -RequiredVersion 6.2.0 -Force -ErrorAction Stop
-          Write-Host "PowerShell $($PSVersionTable.PSVersion); Pester $((Get-Module Pester).Version)"
           Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.42.0 -Force -Scope CurrentUser
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -58,10 +56,6 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: src/pim-notification-poller/package-lock.json
-
-      - name: Install polling Function dependencies
-        working-directory: src/pim-notification-poller
-        run: npm ci
 
       - name: Install Bicep
         run: |
@@ -76,7 +70,7 @@ jobs:
           $installed
 
       - name: Run repository validation
-        run: ./scripts/Test-Repository.ps1 -PesterVersion 6.2.0
+        run: ./scripts/Test-Repository.ps1 -PesterVersion 6.2.0 -RestoreOnline
 
       - name: Test the solution update manifest
         shell: bash

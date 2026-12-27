@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string] $RepositoryRoot,
     [Parameter(Mandatory)][string] $FixtureRoot,
     [Parameter(Mandatory)][ValidateSet('pass', 'inconclusive')][string] $Case,
-    [Parameter(Mandatory)][version] $PesterVersion
+    [Parameter(Mandatory)][version] $PesterVersion,
+    [switch] $RestoreOnline
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Path (Join-Path $FixtureRoot 'scripts'), (Join-Path $FixtureRoot 'tests') | Out-Null
@@ -21,8 +22,9 @@ function Import-Module {
 }
 $global:pimFixtureNativeCalls = [Collections.Generic.List[string]]::new()
 $pollerRoot = Join-Path $FixtureRoot 'src/pim-notification-poller'
+$restoreCommand = if ($RestoreOnline) { 'npm ci' } else { 'npm ci --offline' }
 $global:pimFixtureAllowedCalls = @(
-    "npm ci --offline --ignore-scripts --prefix $pollerRoot",
+    "$restoreCommand --ignore-scripts --prefix $pollerRoot",
     "node --check $(Join-Path $pollerRoot 'src/index.js')",
     "npm test --offline --prefix $pollerRoot",
     'az bicep version',
@@ -42,7 +44,7 @@ function az { Invoke-FixtureNative -Tool az -Arguments $args }
 $succeeded = $false
 $failure = $null
 try {
-    & (Join-Path $FixtureRoot 'scripts/Test-Repository.ps1') -PesterVersion $PesterVersion
+    & (Join-Path $FixtureRoot 'scripts/Test-Repository.ps1') -PesterVersion $PesterVersion -RestoreOnline:$RestoreOnline
     $succeeded = $true
 }
 catch { $failure = $_.Exception.Message }
