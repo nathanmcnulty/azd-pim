@@ -35,12 +35,27 @@ function Read-Template([string[]] $Lines) {
     if ($match.Count -ne 1) { throw 'Cannot identify a unique template version.' }
     $match[0].Matches[0].Groups[1].Value
 }
-$current = Read-Template (Get-Content -LiteralPath ./azure.yaml)
-$expected = Read-Template (git -C $sourcePath show "${base}:azure.yaml")
+$installedManifest = @(Get-Content -LiteralPath ./azure.yaml)
+$sourceManifest = @(git -C $sourcePath show "${base}:azure.yaml")
+$current = Read-Template $installedManifest
+$expected = Read-Template $sourceManifest
 $target = Read-Template (git -C $sourcePath show "${next}:azure.yaml")
-if ($current -cne $expected -or $current -cne ($current.Split('@')[0] + '@' + $From.Substring(1)) -or
-    $target -cne ($current.Split('@')[0] + '@' + $To.Substring(1))) {
+$templateName = $expected.Split('@')[0]
+if ($current -cne $expected -or $target -cne "$templateName@$($To.Substring(1))") {
     throw 'Template identity or version mismatch. Review the original installation before upgrading.'
+}
+if ($expected -cne "$templateName@$($From.Substring(1))") {
+    # The original public PIM release retained its prerelease template metadata.
+    $isHistoricalPimRelease = $From -ceq 'v1.0.0' -and $expected -ceq 'azd-pim@0.1.0' -and
+        $base -ceq '8b6d957a51d2f7df64b2d940d89bd2bf24bc049c'
+    if (-not $isHistoricalPimRelease) {
+        throw 'Template identity or version mismatch. Review the original installation before upgrading.'
+    }
+    $historicalTag = git -C $sourcePath rev-parse --verify 'refs/tags/v1.0.0'
+    if ($historicalTag -cne 'b4d80d75cb05a1f62e574e462465cf6cdffbf52a' -or
+        ($installedManifest -join "`n") -cne ($sourceManifest -join "`n")) {
+        throw 'The historical PIM upgrade requires the original v1.0.0 tag and its unmodified azure.yaml.'
+    }
 }
 $scratch = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "azd-upgrade-$([guid]::NewGuid())")
 $patch = Join-Path $scratch.FullName 'solution.patch'
