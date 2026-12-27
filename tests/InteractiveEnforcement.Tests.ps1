@@ -61,7 +61,22 @@ Describe 'Standalone PIM interactive enforcement review' {
         foreach ($key in $prior.Keys) { [Environment]::SetEnvironmentVariable($key, $prior[$key]) }
     }
 
+    It 'runs both plan hooks with environment <_>' -ForEach @('dev.v2', 'dev(pilot)') {
+        $env:AZURE_ENV_NAME = $_
+        $env:AZD_PIM_MODE = 'plan'
+        & $pre
+        & $post
+        Should -Invoke Read-Host -Times 0 -Exactly
+        Should -Invoke Invoke-AzdPimApply -Times 0 -Exactly
+    }
+
+    It 'rejects invalid review directory names <_>' -ForEach @('.', '..', '...', 'dev/pilot', 'dev\pilot', ('a' * 65)) {
+        $env:AZURE_ENV_NAME = $_
+        { Clear-AzdPimEnforcementReview } | Should -Throw '*Invalid azd environment name*'
+    }
+
     It 'uses one prompt for the matching rebuilt plan and consumes the review' {
+        $env:AZURE_ENV_NAME = 'enforced.v2(pilot)'
         & $pre
         # ARM can populate settings after the first hook. The tenant plan is unchanged.
         & $post
