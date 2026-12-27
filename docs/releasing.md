@@ -4,7 +4,7 @@ Select a protected version tag on the current tip of protected `main`. Lightweig
 
 The workflow runs the same repository checks and builds deterministic source and deployment ZIP archives, an SPDX JSON SBOM for the polling Function, release metadata, and SHA-256 checksums. Tagged candidates also carry the attested `azd-solution-update.json` manifest for the GUI. A future version-tag push builds and attests these assets. A manual run on protected `main` with `publish` disabled provides a read-only preview. Preview assets carry no attestations and cannot reach the publisher.
 
-The deployment ZIP contains the azd template, scripts, infrastructure, contracts, documentation, and optional Function source. It excludes workflows and tests. The source ZIP is the deterministic Git archive of the tagged commit. The publisher rechecks the exact tag ref and commit, checks the same-run artifact ID, recomputes checksums, compares both ZIPs with fresh archives of the tagged commit, and verifies provenance for every file before publishing.
+The deployment ZIP contains the azd template, scripts, infrastructure, contracts, permission inventory, documentation, and optional Function source. It excludes workflows and the repository-level test suite. The source ZIP is the deterministic Git archive of the tagged commit. The publisher rechecks the exact tag ref and commit, checks the same-run artifact ID, recomputes checksums, compares both ZIPs with fresh archives of the tagged commit, and verifies provenance for every file before publishing.
 
 ## Release checklist
 

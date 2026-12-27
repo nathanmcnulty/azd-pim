@@ -63,20 +63,9 @@ foreach ($path in @($sourceArchivePath, $deploymentArchivePath, $checksumsPath))
     $resolvedCommit
 ))
 
-$deploymentPaths = @(
-    '.azd',
-    'contracts',
-    'docs',
-    'infra',
-    'scripts',
-    'src',
-    'azd-components.lock.json',
-    'azd-gui.json',
-    'azure.yaml',
-    'LICENSE',
-    'README.md',
-    'SECURITY.md'
-)
+$deploymentPaths = @(& (Join-Path $PSScriptRoot 'Get-DeploymentArchivePaths.ps1'))
+# A historical commit may predate a file in the current archive inventory.
+$deploymentPaths = @(Invoke-Git -Arguments (@('ls-tree', '--name-only', $resolvedCommit, '--') + $deploymentPaths))
 $deploymentArchiveArguments = @(
     'archive',
     '--format=zip',

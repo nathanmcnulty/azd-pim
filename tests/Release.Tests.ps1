@@ -27,6 +27,7 @@ Describe 'Release artifacts' {
         try {
             $entries = @($archive.Entries.FullName)
             $entries | Should -Contain 'azd-pim-v1.2.3/azure.yaml'
+            $entries | Should -Contain 'azd-pim-v1.2.3/azd-permissions.json'
             $entries | Should -Contain 'azd-pim-v1.2.3/infra/main.bicep'
             $entries | Should -Contain 'azd-pim-v1.2.3/LICENSE'
             @($entries | Where-Object { $_ -like 'azd-pim-v1.2.3/.github/*' }).Count | Should -Be 0

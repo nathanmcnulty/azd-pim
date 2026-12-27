@@ -241,7 +241,14 @@ Use a trusted clone outside the installed project, with both stable release tags
 initialized project, review release notes and preview with
 `./scripts/Update-Solution.ps1 -Source ../upstream -From $oldTag -To $newTag`.
 Use tags such as `v1.2.3` matching the versions in the templates. Resolve any
-conflicts manually. Repeat with `-Apply` to patch local files in a Git-backed or Gitless installation. The upgrade preserves `.azure/` and `reports/`. Review the changed files, permissions and configuration before running `azd up`. For older installations without the helper, stay in the installed project root and invoke the script by path from the reviewed checkout.
+conflicts manually. Repeat with `-Apply` to patch local files in a Git-backed or Gitless installation. The upgrade preserves `.azure/` and `reports/`. Review the changed files, permissions and configuration before running `azd up`. For older installations, stay in the installed project root and invoke the
+latest helper by path from the reviewed checkout.
+
+For a deployment ZIP install, the helper patches the shipped files, including
+the permission inventory. It leaves repository-only files outside that patch
+and can add the manifest omitted by earlier deployment ZIPs. Restore any
+missing file that was shipped in the base ZIP before retrying. Source installs
+continue to receive source changes, including repository tests.
 
 The original PIM `v1.0.0` release declares `azd-pim@0.1.0`. Use
 `-From v1.0.0` with the original tag in the trusted checkout. The helper

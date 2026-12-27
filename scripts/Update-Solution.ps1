@@ -57,13 +57,44 @@ if ($expected -cne "$templateName@$($From.Substring(1))") {
         throw 'The historical PIM upgrade requires the original v1.0.0 tag and its unmodified azure.yaml.'
     }
 }
+# A source installation includes tracked development files that the deployment ZIP
+# omits. Ignore .git and azd-generated metadata when distinguishing the two.
+$sourceMarkers = @(git -C $sourcePath ls-tree -r --name-only $base -- .gitattributes BACKLOG.md .github tests)
+$isSourceInstall = @($sourceMarkers | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }).Count -gt 0
 $scratch = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "azd-upgrade-$([guid]::NewGuid())")
 $patch = Join-Path $scratch.FullName 'solution.patch'
 try {
-    # Limit updates to project files. Never copy development workflows or environment state.
-    $paths = @('.', ':(exclude,icase).azure', ':(exclude,icase).github', ':(exclude,icase).env',
-        ':(exclude,icase)reports', ':(exclude,icase).azdignore')
-    git -C $sourcePath diff --binary --no-renames --no-ext-diff --no-textconv "--output=$patch" $base $next -- @paths
+    if ($isSourceInstall) {
+        # Keep source updates intact while excluding workspace state and CI configuration.
+        $paths = @('.', ':(exclude,icase).azure', ':(exclude,icase).github', ':(exclude,icase).env',
+            ':(exclude,icase)reports', ':(exclude,icase).azdignore')
+        git -C $sourcePath diff --binary --no-renames --no-ext-diff --no-textconv "--output=$patch" $base $next -- @paths
+    } else {
+        $archiveInventoryScript = 'Get-DeploymentArchivePaths.ps1'
+        $targetPaths = @(& (Join-Path $PSScriptRoot $archiveInventoryScript))
+        $basePaths = $targetPaths
+        if (!(Test-Path -LiteralPath './azd-permissions.json') -and
+            -not (git -C $sourcePath ls-tree --name-only $base -- "scripts/$archiveInventoryScript")) {
+            # Earlier deployment ZIPs omitted the manifest even when the source contained it.
+            $basePaths = @($basePaths | Where-Object { $_ -cne 'azd-permissions.json' })
+        }
+
+        foreach ($file in @(git -C $sourcePath ls-tree -r --name-only $base -- @basePaths)) {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
+                throw "Deployment ZIP file is missing: '$file'. Restore it from $From before upgrading."
+            }
+        }
+
+        # Compare the two packaged trees so additions, removals, and changed files
+        # form a single patch, including a manifest omitted from an older ZIP.
+        $projectedGit = Join-Path $scratch.FullName 'archive-trees'
+        git init --quiet --bare $projectedGit
+        $sourceObjects = git -C $sourcePath rev-parse --path-format=absolute --git-path objects
+        Set-Content -LiteralPath (Join-Path $projectedGit 'objects/info/alternates') -Value $sourceObjects -Encoding utf8NoBOM
+        $baseTree = git -C $sourcePath ls-tree $base -- @basePaths | git "--git-dir=$projectedGit" mktree
+        $targetTree = git -C $sourcePath ls-tree $next -- @targetPaths | git "--git-dir=$projectedGit" mktree
+        git "--git-dir=$projectedGit" diff --binary --no-renames --no-ext-diff --no-textconv "--output=$patch" $baseTree $targetTree
+    }
     # An explicit Git directory prevents Git from discovering a parent repository.
     # Use disposable metadata for an azd template that has no .git entry.
     $gitDir = Join-Path $projectPath '.git'
