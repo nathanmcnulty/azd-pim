@@ -39,10 +39,20 @@ Describe 'PIM local release upgrades' {
         }
     }
 
-    It 'previews and applies permission changes from a deployment ZIP without adding repository tests' {
-        $project = Expand-FixturePackage 'deployment'
+    It 'upgrades a <Newlines> deployment ZIP without adding repository tests' -ForEach @(
+        @{ Newlines = 'LF' }
+        @{ Newlines = 'CRLF' }
+    ) {
+        $project = Expand-FixturePackage "deployment-$Newlines"
         Push-Location -LiteralPath $project
         try {
+            if ($Newlines -eq 'CRLF') {
+                foreach ($file in 'azure.yaml', 'azd-permissions.json') {
+                    $path = Join-Path $project $file
+                    $original = [IO.File]::ReadAllText($path)
+                    [IO.File]::WriteAllText($path, $original.Replace("`r`n", "`n").Replace("`n", "`r`n"))
+                }
+            }
             New-Item -ItemType Directory .azure | Out-Null
             'fixture ownership' | Set-Content .azure/state.json
             $stateHash = (Get-FileHash .azure/state.json).Hash
@@ -52,6 +62,10 @@ Describe 'PIM local release upgrades' {
             & $upgrader @baseArgs -Apply
             (Get-Content azd-permissions.json -Raw | ConvertFrom-Json).permission | Should -BeExactly 'Updated'
             Get-Content azure.yaml -Raw | Should -Match 'azd-pim@2\.0\.1'
+            if ($Newlines -eq 'CRLF') {
+                [IO.File]::ReadAllText((Join-Path $project 'azure.yaml')) | Should -Match "`r`n"
+                [IO.File]::ReadAllText((Join-Path $project 'azd-permissions.json')) | Should -Match "`r`n"
+            }
             Test-Path tests | Should -BeFalse
             (Get-FileHash .azure/state.json).Hash | Should -BeExactly $stateHash
         } finally { Pop-Location }
