@@ -20,12 +20,16 @@ function Import-AzdEnvironment {
         throw 'Azure Developer CLI (azd) was not found on PATH.'
     }
 
-    foreach ($line in (azd env get-values)) {
+    $selection = if ($env:AZURE_ENV_NAME) { @('-e', $env:AZURE_ENV_NAME) }
+    $values = azd -C (Split-Path -Parent $PSScriptRoot) env get-values @selection --no-prompt
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read the azd environment. Run azd init or select an existing environment.' }
+    foreach ($line in $values) {
         if ([string]::IsNullOrWhiteSpace($line) -or -not $line.Contains('=')) {
             continue
         }
 
         $parts = $line.Split('=', 2)
+        if ($parts[0] -in @('AZD_NON_INTERACTIVE', 'CI')) { continue }
         $value = $parts[1]
         if ($value.Length -ge 2 -and $value.StartsWith('"') -and $value.EndsWith('"')) {
             $value = $value.Substring(1, $value.Length - 2).Replace('\"', '"')
@@ -45,7 +49,8 @@ function Set-AzdEnvironmentValue {
         & $script:LifecycleOutput $Name $Value
         return
     }
-    azd env set $Name $Value | Out-Null
+    $selection = if ($env:AZURE_ENV_NAME) { @('-e', $env:AZURE_ENV_NAME) }
+    azd -C (Split-Path -Parent $PSScriptRoot) env set $Name $Value @selection --no-prompt | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Unable to set azd environment value '$Name'."
     }
@@ -493,6 +498,22 @@ function New-AzdPimDeploymentReceipt {
     }
 }
 
+function Assert-AzdPimNoninteractiveSetup {
+    param([object] $Configuration)
+
+    if ($Configuration.Mode -eq 'enforced') {
+        if (-not (Get-AzdPimBoolean -Value $env:AZD_PIM_CONFIRM_ENFORCED -Name 'AZD_PIM_CONFIRM_ENFORCED')) {
+            throw 'Noninteractive enforced mode requires AZD_PIM_CONFIRM_ENFORCED=true.'
+        }
+        if ($configuration.PrivilegedRoleScope -eq 'all' -and -not $configuration.ConfirmAllPrivilegedRoles) {
+            throw 'Noninteractive all-role mode requires AZD_PIM_CONFIRM_ALL_PRIVILEGED_ROLES=true.'
+        }
+        if ($configuration.LessPrivilegedRoleScope -eq 'all' -and -not $configuration.ConfirmAllLessPrivilegedRoles) {
+            throw 'Noninteractive all-role mode requires AZD_PIM_CONFIRM_ALL_LESS_PRIVILEGED_ROLES=true.'
+        }
+    }
+}
+
 function Confirm-AzdPimAllRoleScopes {
     [CmdletBinding()]
     param(
@@ -546,5 +567,6 @@ Export-ModuleMember -Function @(
     'Open-AzdPimCheckpoint',
     'Get-AzdPimPortalLinks',
     'New-AzdPimDeploymentReceipt',
+    'Assert-AzdPimNoninteractiveSetup',
     'Confirm-AzdPimAllRoleScopes'
 )

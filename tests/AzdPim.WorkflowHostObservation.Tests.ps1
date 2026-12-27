@@ -44,6 +44,7 @@ function New-AzdPimPlan {
 function Invoke-AzdPimApply { param($Plan, $ExistingState, $Confirm, $StateChanged); [pscustomobject]@{ contexts = @(); conditionalAccessPolicies = @() } }
 '@ | Set-Content -LiteralPath (Join-Path $fixtureScripts 'AzdPim.Graph.psm1')
     @'
+function Test-AzdPimInteractiveSetup { $true }
 function Get-AzdPimAzureOperatorContext { [pscustomobject]@{ tenantId = '11111111-1111-4111-8111-111111111111'; account = 'operator@example.invalid' } }
 function Connect-AzdPimConfiguredGraph { Write-Host 'ordinary synthetic authentication output' }
 '@ | Set-Content -LiteralPath (Join-Path $fixtureScripts 'AzdPim.Authentication.psm1')

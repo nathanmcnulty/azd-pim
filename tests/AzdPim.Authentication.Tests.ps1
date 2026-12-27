@@ -1,4 +1,5 @@
 BeforeAll {
+    Import-Module (Join-Path $PSScriptRoot '../scripts/AzdPim.Common.psm1') -Force
     Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force
     Import-Module (Join-Path $PSScriptRoot '../scripts/AzdPim.Authentication.psm1') -Force
     Import-Module (Join-Path $PSScriptRoot '../scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1') -Force
@@ -17,6 +18,11 @@ Describe 'Microsoft Graph permission planning' {
         $scopes | Should -Not -Contain 'Application.ReadWrite.All'
         $scopes | Should -Not -Contain 'AppRoleAssignment.ReadWrite.All'
         $scopes | Should -Not -Contain 'PrivilegedAccess-CustomExt.ReadWrite.All'
+    }
+
+    It 'requests only reads for plans even with optional features configured' {
+        $scopes = Get-AzdPimGraphPermissionScope -ReadOnly -IncludeEmergencyAccessGroup -NotificationMode polling -EnableSessionRevocation
+        $scopes | Should -Be @('AuthenticationContext.Read.All', 'Group.Read.All', 'Policy.Read.All', 'RoleManagement.Read.Directory', 'RoleManagementPolicy.Read.Directory')
     }
 
     It 'adds all configured optional deployment permissions to one unique scope set' {
@@ -123,7 +129,7 @@ Describe 'Azure operator identity binding' {
             '{"tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"name":"app-id","type":"servicePrincipal"}}'
         }
 
-        { Get-AzdPimAzureOperatorContext } | Should -Throw '*interactive Azure CLI user account*'
+        { Get-AzdPimAzureOperatorContext } | Should -Throw '*Azure CLI user account*'
     }
 }
 
@@ -185,5 +191,28 @@ Describe 'vendored Graph authentication component' {
         $source = (Get-ChildItem $scriptsRoot -Recurse -File -Include *.ps1,*.psm1,*.psd1 | Get-Content -Raw) -join "`n"
 
         $source | Should -Not -Match '(?i)UseDeviceCode|--use-device-code|DeviceCodeCredential'
+    }
+}
+
+Describe 'Unattended PIM setup' {
+    It 'fails without opening Graph sign-in when Azure CLI has no suitable account token' {
+        Mock az -ModuleName AzdPim.Authentication { $global:LASTEXITCODE = 1 }
+        Mock Connect-MgGraph -ModuleName AzdPim.Authentication { throw 'Unexpected Graph sign-in.' }
+        { Connect-AzdPimGraphWithAzureCli -TenantId $tenantId -ExpectedAccount $expectedAccount -Scopes @('Policy.Read.All') } |
+            Should -Throw '*could not acquire*silently*'
+        Should -Invoke Connect-MgGraph -ModuleName AzdPim.Authentication -Times 0 -Exactly
+    }
+
+    It 'requires explicit all-role acknowledgment even with unattended enforcement confirmed' {
+        $previous = $env:AZD_PIM_CONFIRM_ENFORCED
+        try {
+            $env:AZD_PIM_CONFIRM_ENFORCED = 'true'
+            $configuration = [pscustomobject]@{
+                Mode = 'enforced'; PrivilegedRoleScope = 'all'; ConfirmAllPrivilegedRoles = $false
+            }
+            { Assert-AzdPimNoninteractiveSetup $configuration } | Should -Throw '*AZD_PIM_CONFIRM_ALL_PRIVILEGED_ROLES*'
+        } finally {
+            $env:AZD_PIM_CONFIRM_ENFORCED = $previous
+        }
     }
 }

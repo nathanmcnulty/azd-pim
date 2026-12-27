@@ -180,6 +180,7 @@ Describe 'azd-pim configuration parsing' {
             function Import-AzdEnvironment { }
             function Get-AzdPimConfiguration { }
             function Get-AzdPimAzureOperatorContext { }
+            function Test-AzdPimInteractiveSetup { $true }
             function Connect-AzdPimConfiguredGraph { }
             function Get-AzdPimState { }
             function New-AzdPimPlan { }
@@ -247,6 +248,7 @@ Describe 'azd-pim configuration parsing' {
             function Import-AzdEnvironment { }
             function Get-AzdPimConfiguration { }
             function Get-AzdPimAzureOperatorContext { }
+            function Test-AzdPimInteractiveSetup { $true }
             function Connect-AzdPimConfiguredGraph { }
             function Get-AzdPimState { }
             function New-AzdPimPlan { }

@@ -56,16 +56,15 @@ Tenant cleanup is opt-in. By default, `azd down` preserves Microsoft Entra confi
 ## Start with a pilot
 
 ```powershell
-azd auth login
+azd init -t nathanmcnulty/azd-pim .
 az login --tenant <tenant-id>
-azd init
+azd up
+```
 
-azd env set AZD_PIM_MODE plan
-azd env set AZD_PIM_PRIVILEGED_ROLE_SCOPE selected
+From a clone, run `azd init` without `-t`. Let azd sign in if it needs an Azure session, and select the same tenant and administrator for Graph PowerShell. The default run writes a plan with the role inventory, empty role selections and no optional workload resources. Select a pilot role, then rerun `azd up` to review its proposed changes.
+
+```powershell
 azd env set AZD_PIM_PRIVILEGED_ROLE_IDS '<role-definition-guid>'
-azd env set AZD_PIM_LESS_PRIVILEGED_ROLE_SCOPE selected
-azd env set AZD_PIM_LESS_PRIVILEGED_ROLE_IDS ''
-
 azd up
 ```
 
@@ -153,7 +152,9 @@ Optional workflows add permissions only when enabled by the scripts:
 
 Some environments already have the required Microsoft Graph permissions consented and assigned. If Graph consent has not been completed previously, the deployment may require a **Global Administrator or Privileged Role Administrator**. See the detailed permissions and authentication guidance below before enabling optional workflows.
 
-Use Azure CLI to select the intended tenant, subscription and administrator, then run the azd workflow. PIM uses Microsoft Graph PowerShell for delegated Graph requests. They calculate the core scopes plus permissions for all optional features currently enabled before making one authentication call. The shared authentication component then reuses a delegated `CurrentUser` context only when its tenant, cloud, client ID, account, and scopes match and a harmless role-definition read succeeds. When authentication is required, the scripts call `Connect-MgGraph -Scopes` with the SDK default Microsoft Graph Command Line Tools client. Sign in as the selected Azure CLI administrator and consent to the requested scopes according to your tenant policy. Read-only validation checks the cached Graph account, tenant and scopes. The deployed workload uses its managed identity and the separately reviewed runtime grants.
+Sign in to Azure CLI as the deployment administrator. The hooks look up the azd environment's subscription in that cache and verify the tenant and Graph account. Interactive setup uses the standard Microsoft Graph PowerShell client and reuses a matching usable context when possible. Plan mode requests read scopes for roles, PIM policy, authentication contexts and Conditional Access. The emergency-access group adds a group-read scope. Only enforced deployments request write scopes, with additional delegated permissions for the features selected. The workload uses its own managed identity grants.
+
+For an unattended deployment, set `AZD_NON_INTERACTIVE=true` in the calling process and use `azd up --no-prompt` with subscription, location and configuration selected. The hook uses the signed-in Azure CLI user cache to request the exact Graph scopes and passes that token to Graph PowerShell for the current hook process. The Azure CLI client must already be eligible and consented for those scopes. Some tenants or scopes require the interactive Graph PowerShell path. The hook exits if the cached account, tenant or permissions are insufficient. For unattended enforcement, set `AZD_PIM_CONFIRM_ENFORCED=true` and any applicable all-role acknowledgement only after reviewing the plan.
 
 
 The lifecycle hooks explicitly permit replacing a mismatched inherited Graph context because the expected account and tenant come from the selected Azure CLI user context. This avoids silently continuing as a different administrator. Optional permissions are not requested merely to avoid a possible future sign-in after configuration changes, so enabling a new optional workflow can require consent once on the next run. The plan fails on missing consent or directory roles rather than falling back to a weaker configuration.
@@ -232,21 +233,15 @@ CLI access and may be incomplete.
 ./scripts/Select-SharedWorkspace.ps1 -Environment dev -ResourceId $workspaceId -Apply
 ```
 
-Omit `-Apply` to preview. Applying saves the workspace ID and location locally.
-It leaves notification mode, policy settings, workspace access and retention
-unchanged. Keep the workspace outside groups owned by azd applications.
+Omit `-Apply` to preview. Applying saves the workspace ID and location together in the named local environment. The selector rejects the deployment group and groups tagged as azd-owned. Select the notification mode separately when you are ready to deploy its billable resources.
 
 ## Upgrade an existing project
 
-Use a separate trusted clone containing both stable release tags. From your
+Use a trusted clone outside the installed project, with both stable release tags. From your
 initialized project, review release notes and preview with
 `./scripts/Update-Solution.ps1 -Source ../upstream -From $oldTag -To $newTag`.
 Use tags such as `v1.2.3` matching the versions in the templates. Resolve any
-conflicts manually. Repeat with `-Apply` to patch local files only. Your
-`.azure` environments remain in place. Review `git diff`, permissions and
-configuration before you choose to run `azd up`. For older installations
-missing the script, run it from the reviewed new checkout against the current
-project. If tag and template versions differ, use manual migration.
+conflicts manually. Repeat with `-Apply` to patch local files in a Git-backed or Gitless installation. The upgrade preserves `.azure/` and `reports/`. Review the changed files, permissions and configuration before running `azd up`. For older installations without the helper, stay in the installed project root and invoke the script by path from the reviewed checkout. If tag and template versions differ, use manual migration.
 
 PIM release `v1.0.0` declares `azd-pim@0.1.0`. For that release, compare
 the tagged sources manually and preserve your environment settings. The

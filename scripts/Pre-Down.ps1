@@ -6,8 +6,6 @@ Import-Module (Join-Path $PSScriptRoot 'AzdPim.Common.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'AzdPim.Graph.psm1') -Force
 
 Import-AzdEnvironment
-Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force
-Import-Module (Join-Path $PSScriptRoot 'AzdPim.Authentication.psm1') -Force
 $removeTenantConfiguration = Get-AzdPimBoolean -Value $env:AZD_PIM_REMOVE_TENANT_CONFIGURATION -Default $false -Name 'AZD_PIM_REMOVE_TENANT_CONFIGURATION'
 if (-not $removeTenantConfiguration) {
     Write-Warning 'Microsoft Entra configuration will be preserved. Set AZD_PIM_REMOVE_TENANT_CONFIGURATION=true before azd down to restore adopted Conditional Access objects and remove solution-created Conditional Access policies. PIM role rules and authentication contexts are always preserved.'
@@ -20,15 +18,19 @@ if (-not $state) {
     return
 }
 
+Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force
+Import-Module (Join-Path $PSScriptRoot 'AzdPim.Authentication.psm1') -Force
 $operator = Get-AzdPimAzureOperatorContext
 if ($state.tenantId -ne $operator.tenantId.Guid) {
     throw "Refusing cleanup: state belongs to tenant '$($state.tenantId)' and Azure CLI is signed in to '$($operator.tenantId)'."
 }
-Connect-AzdPimGraph `
-    -TenantId $operator.tenantId `
-    -ExpectedAccount $operator.account `
-    -AllowInteractive `
-    -AllowContextReplacement | Out-Null
+if (Test-AzdPimInteractiveSetup) {
+    Connect-AzdPimGraph -TenantId $operator.tenantId -ExpectedAccount $operator.account `
+        -AllowInteractive -AllowContextReplacement | Out-Null
+} else {
+    Connect-AzdPimGraphWithAzureCli -TenantId $operator.tenantId -ExpectedAccount $operator.account `
+        -Scopes @('Policy.Read.All', 'Policy.ReadWrite.ConditionalAccess', 'RoleManagement.Read.Directory') | Out-Null
+}
 
 foreach ($property in @($state.conditionalAccessPolicies.PSObject.Properties)) {
     $entry = $property.Value
