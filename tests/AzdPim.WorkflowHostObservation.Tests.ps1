@@ -4,10 +4,10 @@ BeforeAll {
     $fixtureRoot = Join-Path $TestDrive 'producer'
     $fixtureScripts = Join-Path $fixtureRoot 'scripts'
     $fixtureModules = Join-Path $fixtureRoot 'modules'
-    $graphModule = Join-Path $fixtureModules 'Microsoft.Graph.Authentication/2.30.0'
+    $graphModule = Join-Path $fixtureModules 'Microsoft.Graph.Authentication/2.42.0'
     New-Item -ItemType Directory -Path $fixtureScripts,$graphModule,(Join-Path $fixtureRoot 'reports') -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $scripts 'Post-Provision.ps1'),(Join-Path $scripts 'Post-Provision.Native.ps1') -Destination $fixtureScripts
-    New-ModuleManifest -Path (Join-Path $graphModule 'Microsoft.Graph.Authentication.psd1') -ModuleVersion '2.30.0'
+    New-ModuleManifest -Path (Join-Path $graphModule 'Microsoft.Graph.Authentication.psd1') -ModuleVersion '2.42.0'
 
     @'
 function Import-AzdEnvironment {
@@ -37,6 +37,8 @@ function New-AzdPimDeploymentReceipt {
 }
 '@ | Set-Content -LiteralPath (Join-Path $fixtureScripts 'AzdPim.Common.psm1')
     @'
+function Clear-AzdPimEnforcementReview { }
+function Use-AzdPimEnforcementReview { }
 function New-AzdPimPlan {
     $tier = [pscustomobject]@{ roles = @(); roleRules = @() }
     [pscustomobject]@{ tenantId = '11111111-1111-4111-8111-111111111111'; tiers = @{ privileged = $tier; lessPrivileged = $tier } }
@@ -44,6 +46,7 @@ function New-AzdPimPlan {
 function Invoke-AzdPimApply { param($Plan, $ExistingState, $Confirm, $StateChanged); [pscustomobject]@{ contexts = @(); conditionalAccessPolicies = @() } }
 '@ | Set-Content -LiteralPath (Join-Path $fixtureScripts 'AzdPim.Graph.psm1')
     @'
+function Test-AzdPimInteractiveSetup { $true }
 function Get-AzdPimAzureOperatorContext { [pscustomobject]@{ tenantId = '11111111-1111-4111-8111-111111111111'; account = 'operator@example.invalid' } }
 function Connect-AzdPimConfiguredGraph { Write-Host 'ordinary synthetic authentication output' }
 '@ | Set-Content -LiteralPath (Join-Path $fixtureScripts 'AzdPim.Authentication.psm1')

@@ -10,54 +10,27 @@ $preprovision = {
     param($owned)
     if ($null -eq $owned) {
         Import-AzdEnvironment
+        Clear-AzdPimEnforcementReview
 
         $graphModule = Get-Module -ListAvailable Microsoft.Graph.Authentication | Sort-Object Version -Descending | Select-Object -First 1
-        if (-not $graphModule -or $graphModule.Version -lt [version]'2.30.0') {
-            throw 'Microsoft.Graph.Authentication 2.30.0 or later is required. Install-PSResource Microsoft.Graph.Authentication -Scope CurrentUser'
+        if (-not $graphModule -or $graphModule.Version -lt [version]'2.42.0') {
+            throw 'Microsoft.Graph.Authentication 2.42.0 or later is required. Install-PSResource Microsoft.Graph.Authentication -Scope CurrentUser'
         }
-        Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force
+        Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force
         Import-Module (Join-Path $PSScriptRoot 'AzdPim.Authentication.psm1') -Force
 
-        $defaults = [ordered]@{
-            AZD_PIM_MODE = 'plan'
-            AZD_PIM_PRIVILEGED_ROLE_SCOPE = 'selected'
-            AZD_PIM_CONFIRM_ALL_PRIVILEGED_ROLES = 'false'
-            AZD_PIM_PRIVILEGED_ROLE_IDS = ''
-            AZD_PIM_LESS_PRIVILEGED_ROLE_SCOPE = 'selected'
-            AZD_PIM_CONFIRM_ALL_LESS_PRIVILEGED_ROLES = 'false'
-            AZD_PIM_LESS_PRIVILEGED_ROLE_IDS = ''
-            AZD_PIM_PRIVILEGED_AUTH_PROFILE = 'mfa'
-            AZD_PIM_LESS_PRIVILEGED_AUTH_PROFILE = 'mfa'
-            AZD_PIM_PRIVILEGED_DEVICE_REQUIREMENT = 'none'
-            AZD_PIM_LESS_PRIVILEGED_DEVICE_REQUIREMENT = 'none'
-            AZD_PIM_NOTIFICATION_MODE = 'none'
-            AZD_PIM_TEAMS_WEBHOOK_URL = ''
-            AZD_PIM_SENTINEL_WORKSPACE_RESOURCE_ID = ''
-            AZD_PIM_SENTINEL_WORKSPACE_LOCATION = ''
-            AZD_PIM_POLLING_SCHEDULE = '0 */5 * * * *'
-            AZD_PIM_POLLING_LOOKBACK_MINUTES = '30'
-            AZD_PIM_POLLING_SEND_INITIAL_LOOKBACK = 'false'
-            AZD_PIM_ENABLE_SESSION_REVOCATION = 'false'
-            AZD_PIM_REVOCATION_FAILURE_BEHAVIOR = 'deny'
-            AZD_PIM_REVOCATION_ALERT_ACTION_GROUP_RESOURCE_ID = ''
-            AZD_PIM_ADOPT_EXISTING = 'false'
-            AZD_PIM_ADOPT_ROLE_CONTEXTS = 'false'
-        }
-
-        foreach ($entry in $defaults.GetEnumerator()) {
-            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($entry.Key))) {
-                Set-AzdEnvironmentValue -Name $entry.Key -Value $entry.Value
-            }
-        }
-
         $configuration = Get-AzdPimConfiguration
+        $interactive = Test-AzdPimInteractiveSetup
+        if (-not $interactive) { Assert-AzdPimNoninteractiveSetup -Configuration $configuration }
         $operator = Get-AzdPimAzureOperatorContext
         Connect-AzdPimConfiguredGraph `
             -TenantId $operator.tenantId `
             -ExpectedAccount $operator.account `
             -Configuration $configuration `
-            -AllowInteractive `
-            -AllowContextReplacement | Out-Null
+            -ReadOnly:($configuration.Mode -eq 'plan') `
+            -NonInteractive:(-not $interactive) `
+            -AllowInteractive:$interactive `
+            -AllowContextReplacement:$interactive | Out-Null
 
     } else {
         $configuration = Get-AzdPimConfiguration
@@ -107,6 +80,7 @@ $preprovision = {
                 throw 'Enforced deployment was not confirmed. The plan report is available for review.'
             }
         }
+        if ($interactive) { Save-AzdPimEnforcementReview $plan $operator.account }
     }
 }
 if ($PSBoundParameters.ContainsKey('OwnedLifecycleTransport')) {

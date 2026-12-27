@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [ValidateScript({ $_ -ge [version] '6.2.0' })]
-    [version] $PesterVersion
+    [version] $PesterVersion,
+    [switch] $RestoreOnline
 )
 
 Set-StrictMode -Version Latest
@@ -55,7 +56,7 @@ if ($PSBoundParameters.ContainsKey('PesterVersion')) {
 else {
     Import-Module Pester -MinimumVersion 6.2.0 -Force -ErrorAction Stop
 }
-Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force -ErrorAction Stop
+Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force -ErrorAction Stop
 Write-Information "PowerShell $($PSVersionTable.PSVersion); Pester $((Get-Module Pester).Version)" -InformationAction Continue
 $pesterResult = Invoke-Pester -Path (Join-Path $templateRoot 'tests') -Output Detailed -PassThru
 if ($null -eq $pesterResult -or $pesterResult.Result -ne 'Passed' -or $pesterResult.TotalCount -eq 0 -or $pesterResult.FailedCount -gt 0 -or $pesterResult.FailedContainersCount -gt 0 -or $pesterResult.SkippedCount -gt 0 -or $pesterResult.InconclusiveCount -gt 0 -or $pesterResult.NotRunCount -gt 0) {
@@ -63,8 +64,9 @@ if ($null -eq $pesterResult -or $pesterResult.Result -ne 'Passed' -or $pesterRes
 }
 
 Write-Host 'Checking and testing the polling Function with local Node dependencies.'
-Assert-NativeSucceeded -Tool 'npm ci --offline' -Action {
-    & npm ci --offline --ignore-scripts --prefix $pollerRoot
+$restoreOptions = @(if (-not $RestoreOnline) { '--offline' })
+Assert-NativeSucceeded -Tool 'npm ci' -Action {
+    & npm ci @restoreOptions --ignore-scripts --prefix $pollerRoot
 }
 Assert-NativeSucceeded -Tool 'node --check' -Action {
     & node --check (Join-Path $pollerRoot 'src/index.js')

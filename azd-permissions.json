@@ -22,7 +22,7 @@
       "evidenceState": "code",
       "evidence": [
         {
-          "sha256": "6ddc0c9bcdce61ab912e0055aab3ba53f6a5a75d33ecc98ec561d3d6052b034a",
+          "sha256": "ea0435e1c564a51f5fd5ed9e7063a196399b6c848a8d2731b21699ad9e8d3c2d",
           "path": "scripts/AzdPim.Optional.psm1"
         },
         {
@@ -44,7 +44,7 @@
       "evidenceState": "code",
       "evidence": [
         {
-          "sha256": "1440b6e809c4642e3cf9af4cf3f50377a2cadfd9713e7c9e6e2e155a2d1bc70b",
+          "sha256": "b659aa2d8c208ac66cc08dab3aa71707bb438d5a68fd932f649748b5bab22be3",
           "path": "infra/vendor/Azd.FlexScheduledPoller/flex-scheduled-poller-host.bicep"
         },
         {

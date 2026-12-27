@@ -56,16 +56,15 @@ Tenant cleanup is opt-in. By default, `azd down` preserves Microsoft Entra confi
 ## Start with a pilot
 
 ```powershell
-azd auth login
+azd init -t nathanmcnulty/azd-pim .
 az login --tenant <tenant-id>
-azd init
+azd up
+```
 
-azd env set AZD_PIM_MODE plan
-azd env set AZD_PIM_PRIVILEGED_ROLE_SCOPE selected
+From a clone, run `azd init` without `-t`. Let azd sign in if it needs an Azure session, and select the same tenant and administrator for Graph PowerShell. The default run writes a plan with the role inventory, empty role selections and no optional workload resources. Select a pilot role, then rerun `azd up` to review its proposed changes.
+
+```powershell
 azd env set AZD_PIM_PRIVILEGED_ROLE_IDS '<role-definition-guid>'
-azd env set AZD_PIM_LESS_PRIVILEGED_ROLE_SCOPE selected
-azd env set AZD_PIM_LESS_PRIVILEGED_ROLE_IDS ''
-
 azd up
 ```
 
@@ -138,7 +137,7 @@ An exact device ID list creates another companion block policy. The policy exclu
 
 - Microsoft Entra ID P2 or Microsoft Entra ID Governance licensing for PIM and Conditional Access features used here.
 - A signed-in administrator with Privileged Role Administrator for PIM role-setting writes and Conditional Access Administrator or Security Administrator for authentication contexts and Conditional Access.
-- Microsoft Graph PowerShell 2.30.0 or later, connected with delegated permissions sufficient for:
+- Microsoft Graph PowerShell 2.42.0 or later, connected with delegated permissions sufficient for:
   - `RoleManagementPolicy.ReadWrite.Directory`
   - `Policy.ReadWrite.ConditionalAccess`
   - `AuthenticationContext.ReadWrite.All`
@@ -153,7 +152,14 @@ Optional workflows add permissions only when enabled by the scripts:
 
 Some environments already have the required Microsoft Graph permissions consented and assigned. If Graph consent has not been completed previously, the deployment may require a **Global Administrator or Privileged Role Administrator**. See the detailed permissions and authentication guidance below before enabling optional workflows.
 
-The scripts use Microsoft Graph PowerShell for every Graph request and Azure CLI only to bind the run to the selected tenant and administrator. They calculate the core scopes plus permissions for all optional features currently enabled before making one authentication call. The shared authentication component then reuses a delegated `CurrentUser` context only when its tenant, cloud, account, and scopes match and a harmless role-definition read succeeds. When authentication is actually required, Microsoft Graph PowerShell uses its secured cache, Windows broker, or the normal browser flow. It never falls back to an Azure CLI Graph token or another interactive method.
+Sign in to Azure CLI as the deployment administrator. The hooks look up the azd environment's subscription in that cache and verify the tenant and Graph account. Interactive setup uses the standard Microsoft Graph PowerShell client and reuses a matching usable context when possible. Plan mode requests read scopes for roles, PIM policy, authentication contexts and Conditional Access. The emergency-access group adds a group-read scope. Only enforced deployments request write scopes, with additional delegated permissions for the features selected. The workload uses its own managed identity grants.
+
+Interactive enforcement requires the post-provision plan to match the plan
+approved in pre-provision. If the plan or target changes, rerun `azd up` to review
+the new plan before applying it.
+
+For an unattended deployment, set `AZD_NON_INTERACTIVE=true` in the calling process and use `azd up --no-prompt` with subscription, location and configuration selected. The hook uses the signed-in Azure CLI user cache to request the exact Graph scopes and passes that token to Graph PowerShell for the current hook process. The Azure CLI client must already be eligible and consented for those scopes. Some tenants or scopes require the interactive Graph PowerShell path. The hook exits if the cached account, tenant or permissions are insufficient. For unattended enforcement, set `AZD_PIM_CONFIRM_ENFORCED=true` and any applicable all-role acknowledgement only after reviewing the plan.
+
 
 The lifecycle hooks explicitly permit replacing a mismatched inherited Graph context because the expected account and tenant come from the selected Azure CLI user context. This avoids silently continuing as a different administrator. Optional permissions are not requested merely to avoid a possible future sign-in after configuration changes, so enabling a new optional workflow can require consent once on the next run. The plan fails on missing consent or directory roles rather than falling back to a weaker configuration.
 
@@ -190,7 +196,7 @@ Two isolated alternatives are available:
 
 Both choices are consumption-based and disabled by default. Sentinel is usually the better fit when the audit data already exists in a workspace. Polling avoids workspace ingestion requirements and should remain inexpensive in low-volume tenants, but it requires the Function managed identity to hold `AuditLog.Read.All` and has polling-interval latency. Distributed delivery cannot guarantee exactly once across a crash between the Teams response and watermark write, so every card includes the stable audit event ID and downstream handling must remain idempotent.
 
-The polling Function uses the independently versioned `flex-scheduled-poller-host` component at 512 MB with a one-instance ceiling and no always-ready instances. PIM keeps its Graph query, watermark, Teams delivery, and notification behavior solution-owned. The Function emits safe route-level contract results for webhook acknowledgement, baseline suppression, deduplication, and failure. Use the [notification evidence and replay guide](docs/notification-contracts.md) to interpret those records and confirm recipient visibility. These results contain stable identifiers and environment metadata, but never normalized PII data, recipients, destinations, webhook credentials, rendered cards, or raw provider responses. Sentinel preserves the same event identity but remains a Common Alert Schema to Logic App adapter until a safe durable result sink exists.
+The Node.js 26 polling Function uses the independently versioned `flex-scheduled-poller-host` component at 512 MB with a one-instance ceiling and no always-ready instances. PIM keeps its Graph query, watermark, Teams delivery, and notification behavior solution-owned. The Function emits safe route-level contract results for webhook acknowledgement, baseline suppression, deduplication, and failure. Use the [notification evidence and replay guide](docs/notification-contracts.md) to interpret those records and confirm recipient visibility. These results contain stable identifiers and environment metadata, but never normalized PII data, recipients, destinations, webhook credentials, rendered cards, or raw provider responses. Sentinel preserves the same event identity but remains a Common Alert Schema to Logic App adapter until a safe durable result sink exists.
 
 ### Revoke activator sessions
 
@@ -217,3 +223,38 @@ This PIM feature is preview. Live testing confirmed that `postApproval` does not
 - [Update a PIM role-management policy rule](https://learn.microsoft.com/graph/api/unifiedrolemanagementpolicyrule-update?view=graph-rest-1.0)
 - [PIM custom extensions](https://learn.microsoft.com/entra/id-governance/privileged-identity-management/privileged-identity-management-custom-extensions)
 - [Office 365 Management Activity API](https://learn.microsoft.com/office/office-365-management-api/office-365-management-activity-api-reference)
+
+## Reuse a Log Analytics workspace
+
+With azd 1.40 and PowerShell 7.6, initialize the project and select a separately managed workspace in the same
+subscription. Set the target environment's `AZURE_SUBSCRIPTION_ID` and
+`AZURE_RESOURCE_GROUP` first. Verify the required logs, retention and
+permissions for your notification mode. Listing reflects your current Azure
+CLI access and may be incomplete.
+
+```powershell
+./scripts/Select-SharedWorkspace.ps1 -Environment dev
+./scripts/Select-SharedWorkspace.ps1 -Environment dev -ResourceId $workspaceId -Apply
+```
+
+Omit `-Apply` to preview. Applying saves the workspace ID and location together in the named local environment. The selector rejects the deployment group and groups tagged as azd-owned. Select the notification mode separately when you are ready to deploy its billable resources.
+
+## Upgrade an existing project
+
+Use a trusted clone outside the installed project, with both stable release tags. From your
+initialized project, review release notes and preview with
+`./scripts/Update-Solution.ps1 -Source ../upstream -From $oldTag -To $newTag`.
+Use tags such as `v1.2.3` matching the versions in the templates. Resolve any
+conflicts manually. Repeat with `-Apply` to patch local files in a Git-backed or Gitless installation. The upgrade preserves `.azure/` and `reports/`. Review the changed files, permissions and configuration before running `azd up`. For older installations, stay in the installed project root and invoke the
+latest helper by path from the reviewed checkout.
+
+For a deployment ZIP install, the helper patches the shipped files, including
+the permission inventory. It leaves repository-only files outside that patch
+and can add the manifest omitted by earlier deployment ZIPs. Restore any
+missing file that was shipped in the base ZIP before retrying. Source installs
+continue to receive source changes, including repository tests.
+
+The original PIM `v1.0.0` release declares `azd-pim@0.1.0`. Use
+`-From v1.0.0` with the original tag in the trusted checkout. The helper
+verifies that tag and the installed `azure.yaml` before checking the patch.
+Other tag and template version mismatches require manual migration.

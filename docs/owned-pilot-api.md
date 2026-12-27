@@ -37,7 +37,7 @@ The worker provides these methods.
   Postprovision also requires the exact deployment name and workflow principal.
   The input map accepts selected role IDs, authentication profiles, device
   requirements, and the approved existing application object and client IDs.
-- `GetDelegatedOperators()` returns separate Graph and ARM identity evidence.
+- `GetDelegatedOperators()` returns separate Graph PowerShell and Azure CLI identity evidence. Both must represent the same operator in the selected tenant. The hook binds each observed client to that run.
   The hook compares tenant, home account, tenant-local subject and public client
   and checks the two audiences. The worker acquires and retains credentials.
 - `CheckAuthority(bindingJson, phase, action)` validates the current operation,

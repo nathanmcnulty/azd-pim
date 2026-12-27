@@ -15,22 +15,33 @@ $postprovision = {
     param($owned)
     if ($null -eq $owned) {
         Import-AzdEnvironment
-        Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force
+        Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force
         Import-Module (Join-Path $PSScriptRoot 'AzdPim.Authentication.psm1') -Force
         $configuration = Get-AzdPimConfiguration
+        $interactive = Test-AzdPimInteractiveSetup
+        if (-not $interactive) { Assert-AzdPimNoninteractiveSetup -Configuration $configuration }
         $operator = Get-AzdPimAzureOperatorContext
         Connect-AzdPimConfiguredGraph `
             -TenantId $operator.tenantId `
             -ExpectedAccount $operator.account `
             -Configuration $configuration `
-            -AllowInteractive `
-            -AllowContextReplacement | Out-Null
+            -ReadOnly:($configuration.Mode -eq 'plan') `
+            -NonInteractive:(-not $interactive) `
+            -AllowInteractive:$interactive `
+            -AllowContextReplacement:$interactive | Out-Null
     } else {
         $configuration = Get-AzdPimConfiguration
     }
 
     $existingState = Get-AzdPimState
     $plan = New-AzdPimPlan -Configuration $configuration -State $existingState
+    if ($null -eq $owned) {
+        if ($interactive -and $configuration.Mode -eq 'enforced') {
+            Use-AzdPimEnforcementReview $plan $operator.account
+        } else {
+            Clear-AzdPimEnforcementReview
+        }
+    }
     $reportPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'reports/azd-pim-plan.json'
     Write-AzdPimPlanReport -Plan $plan -Path $reportPath
 

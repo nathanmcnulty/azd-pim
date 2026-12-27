@@ -179,7 +179,10 @@ Describe 'azd-pim configuration parsing' {
             $script:receiptParameters = $null
             function Import-AzdEnvironment { }
             function Get-AzdPimConfiguration { }
+            function Clear-AzdPimEnforcementReview { }
+            function Use-AzdPimEnforcementReview { }
             function Get-AzdPimAzureOperatorContext { }
+            function Test-AzdPimInteractiveSetup { $true }
             function Connect-AzdPimConfiguredGraph { }
             function Get-AzdPimState { }
             function New-AzdPimPlan { }
@@ -246,7 +249,10 @@ Describe 'azd-pim configuration parsing' {
         try {
             function Import-AzdEnvironment { }
             function Get-AzdPimConfiguration { }
+            function Clear-AzdPimEnforcementReview { }
+            function Use-AzdPimEnforcementReview { }
             function Get-AzdPimAzureOperatorContext { }
+            function Test-AzdPimInteractiveSetup { $true }
             function Connect-AzdPimConfiguredGraph { }
             function Get-AzdPimState { }
             function New-AzdPimPlan { }

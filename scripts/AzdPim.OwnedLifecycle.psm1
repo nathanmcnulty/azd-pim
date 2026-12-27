@@ -27,12 +27,17 @@ function Get-AzdPimOperatorBinding {
             subjectId = ConvertTo-AzdPimBoundGuid $operator.SubjectId
             clientId = ConvertTo-AzdPimBoundGuid $operator.ClientId
             homeAccountId = $operator.HomeAccountId
-        } | ConvertTo-Json -Compress
+        }
     }
-    if ($identity[0] -cne $identity[1]) {
+    if ($identity[0].subjectId -cne $identity[1].subjectId -or
+        $identity[0].homeAccountId -cne $identity[1].homeAccountId) {
         throw 'Graph and ARM do not represent the same bound PIM operator.'
     }
-    $identity[0] | ConvertFrom-Json -AsHashtable
+    # The Graph SDK and Azure CLI use different clients. Pin both observations
+    # for this hook so the authority check still rejects subsequent changes.
+    $binding = $identity[0]
+    $binding.armClientId = $identity[1].clientId
+    $binding
 }
 
 function Assert-AzdPimLifecycleAuthority {

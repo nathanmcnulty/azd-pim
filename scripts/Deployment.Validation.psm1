@@ -23,13 +23,19 @@ function Resolve-AzdPimValidationFailure {
                 return New-AzdCheckFailure -Code 'context.tenantMismatch' `
                     -Summary 'The azd, Azure CLI, and Microsoft Graph tenants do not match.' `
                     -Expected 'One exact tenant across every cached context.' `
-                    -Remediation 'Use the normal broker or browser sign-in for the expected tenant, select the configured subscription, and rerun validation.'
+                    -Remediation 'Use cached Azure CLI and Microsoft Graph sessions for the tenant of the configured subscription.'
             }
             if ($message -like '*subscription*does not match*' -or $message -like '*subscription mismatch*') {
                 return New-AzdCheckFailure -Code 'context.subscriptionMismatch' `
-                    -Summary 'The active Azure CLI subscription does not match the azd environment.' `
-                    -Expected 'The exact azd subscription is active in Azure CLI.' `
-                    -Remediation 'Select the expected subscription with az account set and rerun validation.'
+                    -Summary 'The subscription returned by Azure CLI does not match the azd environment.' `
+                    -Expected 'The cached Azure CLI session can resolve the subscription configured in azd.' `
+                    -Remediation 'Check AZURE_SUBSCRIPTION_ID and confirm that the cached Azure CLI session can access that subscription.'
+            }
+            if ($message -like '*Graph operator context does not match*') {
+                return New-AzdCheckFailure -Code 'context.graphOperatorMismatch' `
+                    -Summary 'The cached Graph context does not match the Azure CLI user or is not delegated in the Global cloud.' `
+                    -Expected 'The same administrator in Microsoft Graph and the Azure CLI context for the configured subscription.' `
+                    -Remediation 'Use a delegated Microsoft Graph PowerShell session for the Azure CLI user of the configured subscription.'
             }
             if ($message -like '*required Microsoft Graph delegated scopes*') {
                 return New-AzdCheckFailure -Code 'context.graphScopesMissing' `
@@ -58,7 +64,7 @@ function Resolve-AzdPimValidationFailure {
             return New-AzdCheckFailure -Code 'infrastructure.optionalResourceReadFailed' `
                 -Summary 'A configured optional Azure resource could not be verified.' `
                 -Expected 'Every enabled optional workflow resource is readable in the selected subscription.' `
-                -Remediation 'Confirm provisioning completed and the active Azure subscription matches the azd environment.'
+                -Remediation 'Confirm provisioning completed and the optional resource IDs belong to the subscription configured in azd.'
         }
         default {
             return New-AzdCheckFailure -Code 'delivery.teamsDestinationFailed' `
@@ -89,36 +95,26 @@ function Initialize-AzdPimValidationContext {
     }
 
     $configuredJson = & az account show --subscription $expectedSubscriptionId.Guid `
-        --query '{id:id,tenantId:tenantId}' --only-show-errors --output json
+        --query '{id:id,tenantId:tenantId,user:user}' --only-show-errors --output json
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configuredJson)) {
         throw 'The configured Azure subscription could not be read from the cached Azure CLI session.'
     }
-    $activeJson = & az account show --query '{id:id,tenantId:tenantId}' --only-show-errors --output json
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($activeJson)) {
-        throw 'The active Azure CLI context could not be read.'
-    }
     try {
         $configured = $configuredJson | ConvertFrom-Json -ErrorAction Stop
-        $active = $activeJson | ConvertFrom-Json -ErrorAction Stop
     }
     catch {
-        throw 'Azure CLI returned an invalid subscription or active account context.'
+        throw 'Azure CLI returned an invalid configured subscription context.'
     }
     $configuredSubscriptionId = [guid]::Empty
     $configuredTenantId = [guid]::Empty
-    $activeSubscriptionId = [guid]::Empty
-    $activeTenantId = [guid]::Empty
     if (-not [guid]::TryParse([string] $configured.id, [ref] $configuredSubscriptionId) -or
-        -not [guid]::TryParse([string] $configured.tenantId, [ref] $configuredTenantId) -or
-        -not [guid]::TryParse([string] $active.id, [ref] $activeSubscriptionId) -or
-        -not [guid]::TryParse([string] $active.tenantId, [ref] $activeTenantId)) {
+        -not [guid]::TryParse([string] $configured.tenantId, [ref] $configuredTenantId)) {
         throw 'Azure CLI returned a subscription or tenant context without valid GUIDs.'
     }
-    if ($configuredSubscriptionId -ne $expectedSubscriptionId -or $activeSubscriptionId -ne $expectedSubscriptionId) {
+    if ($configuredSubscriptionId -ne $expectedSubscriptionId) {
         throw 'Azure subscription context does not match the azd environment.'
     }
-    if ($configuredTenantId -ne $activeTenantId -or
-        ($hasExplicitTenantId -and $configuredTenantId -ne $explicitTenantId)) {
+    if ($hasExplicitTenantId -and $configuredTenantId -ne $explicitTenantId) {
         throw 'Azure tenant context does not match the azd environment.'
     }
     $effectiveTenantId = if ($hasExplicitTenantId) { $explicitTenantId } else { $configuredTenantId }
@@ -131,16 +127,22 @@ function Initialize-AzdPimValidationContext {
     }
 
     $graphModule = Get-Module -ListAvailable Microsoft.Graph.Authentication | Sort-Object Version -Descending | Select-Object -First 1
-    if (-not $graphModule -or $graphModule.Version -lt [version] '2.30.0') {
-        throw 'Microsoft.Graph.Authentication 2.30.0 or later is required.'
+    if (-not $graphModule -or $graphModule.Version -lt [version] '2.42.0') {
+        throw 'Microsoft.Graph.Authentication 2.42.0 or later is required.'
     }
-    Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force
+    Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force
     $context = Get-MgContext
     $graphTenantId = [guid]::Empty
     if (-not $context -or
         -not [guid]::TryParse([string] $context.TenantId, [ref] $graphTenantId) -or
         $graphTenantId -ne $effectiveTenantId) {
         throw 'Microsoft Graph tenant context does not match the azd environment.'
+    }
+    $configuredUser = $configured.PSObject.Properties['user']?.Value
+    if (-not $configuredUser -or $configuredUser.type -ine 'user' -or [string]$configuredUser.name -notmatch '^[^@\s]+@[^@\s]+$' -or
+        $context.AuthType -ine 'Delegated' -or $context.Environment -ine 'Global' -or
+        $context.Account -ine $configuredUser.name) {
+        throw 'Microsoft Graph operator context does not match the Azure CLI delegated user for the configured subscription.'
     }
     $script:ValidationGraphContext = $context
 }
@@ -304,7 +306,7 @@ function Get-ProjectValidationDefinition {
         -Id 'context.cached-sessions' -Phase context -Title 'Tenant and subscription context is exact' `
         -Summary 'The cached azd, Azure CLI, and Microsoft Graph contexts match exactly without initiating authentication.' `
         -SideEffect readOnly -DependsOn 'context.template-root' `
-        -Remediation 'Use the normal broker or browser sign-in for the intended tenant and select the configured subscription.' `
+        -Remediation 'Use cached Azure CLI and delegated Microsoft Graph sessions for the subscription configured in azd.' `
         -Action {
             try {
                 Initialize-AzdPimValidationContext
@@ -420,10 +422,14 @@ function Get-ProjectValidationDefinition {
                         -Expected 'No optional Azure resource change in plan mode.' -Actual 'Not required'
                 }
                 $resourceIds = @(Get-AzdPimOptionalResourceId)
+                $subscriptionId = ([guid] $env:AZURE_SUBSCRIPTION_ID).Guid
                 foreach ($resourceId in $resourceIds) {
-                    $result = & az resource show --ids $resourceId --subscription $env:AZURE_SUBSCRIPTION_ID `
+                    if ($resourceId -notmatch "^/subscriptions/$subscriptionId/") {
+                        throw 'An optional Azure resource ID is outside the subscription configured in azd.'
+                    }
+                    $result = & az resource show --ids $resourceId --subscription $subscriptionId `
                         --query id --only-show-errors --output tsv
-                    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($result)) {
+                    if ($LASTEXITCODE -ne 0 -or [string] $result -ine $resourceId) {
                         throw 'An optional Azure resource could not be read.'
                     }
                 }

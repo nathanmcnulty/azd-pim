@@ -26,7 +26,7 @@
       "id": "pwsh",
       "name": "PowerShell",
       "kind": "tool",
-      "minimumVersion": "7.4.0",
+      "minimumVersion": "7.6.0",
       "required": true,
       "installProvider": "manual",
       "documentationUrl": "https://learn.microsoft.com/powershell/scripting/install/installing-powershell"
@@ -35,7 +35,7 @@
       "id": "microsoft-graph-authentication",
       "name": "Microsoft Graph PowerShell authentication",
       "kind": "powershellModule",
-      "minimumVersion": "2.30.0",
+      "minimumVersion": "2.42.0",
       "required": true,
       "installProvider": "psResource",
       "installId": "Microsoft.Graph.Authentication",

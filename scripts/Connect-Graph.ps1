@@ -6,7 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.30.0 -Force
+Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Force
 Import-Module (Join-Path $PSScriptRoot 'AzdPim.Authentication.psm1') -Force
 
 $scopeParameters = if ($IncludeAllOptionalPermissions) {
