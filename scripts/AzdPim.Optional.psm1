@@ -43,25 +43,35 @@ function Invoke-AzdPimAzRest {
     if ($script:LifecycleArm) {
         return & $script:LifecycleArm $Method $Uri $Body
     }
-    $accessToken = az account get-access-token --resource 'https://management.azure.com/' --query accessToken -o tsv
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($accessToken)) {
-        throw 'Unable to acquire an Azure Resource Manager token from Azure CLI.'
+    $target = $null
+    if (-not [uri]::TryCreate($Uri, [UriKind]::Absolute, [ref]$target) -or
+        $target.Scheme -cne 'https' -or $target.Authority -cne 'management.azure.com' -or
+        $target.UserInfo -or $target.Fragment -or $target.AbsolutePath -notmatch '^/subscriptions/(?<subscription>[0-9a-fA-F-]{36})/') {
+        throw 'Azure Resource Manager requires an exact public-cloud subscription resource URI.'
     }
-    $parameters = @{
-        Method = $Method
-        Uri = $Uri
-        Headers = @{ Authorization = "Bearer $($accessToken.Trim())" }
-        ErrorAction = 'Stop'
-    }
-    if ($null -ne $Body) {
-        $parameters.Body = $Body | ConvertTo-Json -Depth 100 -Compress
-        $parameters.ContentType = 'application/json'
-    }
+    $subscription = ([guid]$Matches.subscription).Guid
+    $arguments = @('rest', '--method', $Method, '--url', $target.AbsoluteUri,
+        '--subscription', $subscription, '--resource', 'https://management.azure.com/', '--only-show-errors', '--output', 'json')
+    $bodyPath = $null
     try {
-        return Invoke-RestMethod @parameters
-    } catch {
-        $detail = if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $_.ErrorDetails.Message } else { $_.Exception.Message }
-        throw "Azure Resource Manager request failed: $Method $Uri. $detail"
+        if ($null -ne $Body) {
+            $bodyPath = Join-Path ([IO.Path]::GetTempPath()) ("azd-pim-arm-$([guid]::NewGuid().ToString('N')).json")
+            $options = [IO.FileStreamOptions]@{ Mode = [IO.FileMode]::CreateNew; Access = [IO.FileAccess]::Write }
+            if (-not $IsWindows) { $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite }
+            $stream = [IO.File]::Open($bodyPath, $options)
+            try {
+                $payload = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Depth 100 -Compress))
+                $stream.Write($payload, 0, $payload.Length)
+            }
+            finally { $stream.Dispose() }
+            $arguments += @('--headers', 'Content-Type=application/json', '--body', "@$bodyPath")
+        }
+        $raw = & az @arguments
+        if ($LASTEXITCODE -ne 0) { throw "Azure Resource Manager request failed: $Method $Uri." }
+        if ($raw) { ($raw -join [Environment]::NewLine) | ConvertFrom-Json -ErrorAction Stop }
+    }
+    finally {
+        if ($bodyPath) { Remove-Item -LiteralPath $bodyPath -Force -ErrorAction SilentlyContinue }
     }
 }
 

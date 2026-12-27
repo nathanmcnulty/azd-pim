@@ -35,26 +35,11 @@ function Get-AzdPimGraphPermissionScope {
     return @($scopes | Sort-Object -Unique)
 }
 
-function Get-AzdPimGraphClientId {
-    [CmdletBinding()]
-    param([string] $ClientId = $env:AZD_PIM_GRAPH_CLIENT_ID)
-
-    $parsed = [guid]::Empty
-    if (-not [guid]::TryParse($ClientId, [ref] $parsed) -or $parsed -eq [guid]::Empty) {
-        throw 'Set AZD_PIM_GRAPH_CLIENT_ID to the nonempty application (client) GUID of the PIM delegated Graph app registration.'
-    }
-    if ($parsed -eq [guid]'14d82eec-204b-4c2f-b7e8-296a70dab67e') {
-        throw 'Set AZD_PIM_GRAPH_CLIENT_ID or -ExpectedClientId to your PIM app registration. The shared Microsoft Graph PowerShell SDK app ID is reserved.'
-    }
-    return $parsed
-}
-
 function Connect-AzdPimGraph {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [guid] $TenantId,
         [Parameter(Mandatory)] [string] $ExpectedAccount,
-        [string] $ExpectedClientId = $env:AZD_PIM_GRAPH_CLIENT_ID,
         [string[]] $Scopes = (Get-AzdPimGraphPermissionScope),
         [switch] $AllowInteractive,
         [switch] $AllowContextReplacement,
@@ -64,7 +49,6 @@ function Connect-AzdPimGraph {
     $connectParameters = @{
         TenantId = $TenantId.Guid
         ExpectedAccount = $ExpectedAccount
-        ExpectedClientId = Get-AzdPimGraphClientId -ClientId $ExpectedClientId
         Scopes = $Scopes
         ProbeUri = '/v1.0/roleManagement/directory/roleDefinitions?$select=id'
         Environment = 'Global'
@@ -142,7 +126,6 @@ function Connect-AzdPimConfiguredGraph {
 
 Export-ModuleMember -Function @(
     'Get-AzdPimGraphPermissionScope',
-    'Get-AzdPimGraphClientId',
     'Get-AzdPimAzureOperatorContext',
     'Connect-AzdPimGraph',
     'Connect-AzdPimConfiguredGraph'

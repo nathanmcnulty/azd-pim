@@ -31,11 +31,11 @@ function Resolve-AzdPimValidationFailure {
                     -Expected 'The exact azd subscription is active in Azure CLI.' `
                     -Remediation 'Select the expected subscription with az account set and rerun validation.'
             }
-            if ($message -like '*Graph client context does not match*') {
-                return New-AzdCheckFailure -Code 'context.graphClientMismatch' `
-                    -Summary 'The cached Microsoft Graph session uses a different or missing app client ID.' `
-                    -Expected 'The delegated public client configured by AZD_PIM_GRAPH_CLIENT_ID.' `
-                    -Remediation 'Authenticate through the normal broker or browser with the configured app client ID, then rerun validation.'
+            if ($message -like '*Graph operator context does not match*') {
+                return New-AzdCheckFailure -Code 'context.graphOperatorMismatch' `
+                    -Summary 'The cached Graph context does not match the Azure CLI user or is not delegated in the Global cloud.' `
+                    -Expected 'The same administrator in the Azure CLI and Microsoft Graph delegated contexts.' `
+                    -Remediation 'Sign in with Microsoft Graph PowerShell using the selected Azure CLI account, then rerun validation.'
             }
             if ($message -like '*required Microsoft Graph delegated scopes*') {
                 return New-AzdCheckFailure -Code 'context.graphScopesMissing' `
@@ -99,7 +99,7 @@ function Initialize-AzdPimValidationContext {
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configuredJson)) {
         throw 'The configured Azure subscription could not be read from the cached Azure CLI session.'
     }
-    $activeJson = & az account show --query '{id:id,tenantId:tenantId}' --only-show-errors --output json
+    $activeJson = & az account show --query '{id:id,tenantId:tenantId,user:user}' --only-show-errors --output json
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($activeJson)) {
         throw 'The active Azure CLI context could not be read.'
     }
@@ -148,12 +148,11 @@ function Initialize-AzdPimValidationContext {
         $graphTenantId -ne $effectiveTenantId) {
         throw 'Microsoft Graph tenant context does not match the azd environment.'
     }
-    $clientId = Get-AzdPimGraphClientId
-    $contextClientId = $context.PSObject.Properties['ClientId']
-    $observedClientId = [guid]::Empty
-    if (-not $contextClientId -or -not [guid]::TryParse([string] $contextClientId.Value, [ref] $observedClientId) -or
-        $observedClientId -ne $clientId) {
-        throw 'Microsoft Graph client context does not match AZD_PIM_GRAPH_CLIENT_ID.'
+    $activeUser = $active.PSObject.Properties['user']?.Value
+    if (-not $activeUser -or $activeUser.type -ine 'user' -or [string]$activeUser.name -notmatch '^[^@\s]+@[^@\s]+$' -or
+        $context.AuthType -ine 'Delegated' -or $context.Environment -ine 'Global' -or
+        $context.Account -ine $activeUser.name) {
+        throw 'Microsoft Graph operator context does not match the active Azure CLI delegated user.'
     }
     $script:ValidationGraphContext = $context
 }

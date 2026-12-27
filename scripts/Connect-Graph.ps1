@@ -2,7 +2,6 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [guid] $TenantId,
-    [string] $ExpectedClientId,
     [switch] $IncludeAllOptionalPermissions
 )
 
@@ -20,19 +19,9 @@ $operator = Get-AzdPimAzureOperatorContext
 if ($operator.tenantId -ne $TenantId) {
     throw "The requested tenant '$TenantId' does not match the selected Azure CLI tenant '$($operator.tenantId)'."
 }
-$clientId = if ($PSBoundParameters.ContainsKey('ExpectedClientId')) {
-    Get-AzdPimGraphClientId -ClientId $ExpectedClientId
-} else {
-    if ([string]::IsNullOrWhiteSpace($env:AZD_PIM_GRAPH_CLIENT_ID)) {
-        Import-Module (Join-Path $PSScriptRoot 'AzdPim.Common.psm1') -Force
-        Import-AzdEnvironment
-    }
-    Get-AzdPimGraphClientId
-}
 $session = Connect-AzdPimGraph `
     -TenantId $TenantId `
     -ExpectedAccount $operator.account `
-    -ExpectedClientId $clientId `
     -Scopes $scopes `
     -AllowInteractive `
     -AllowContextReplacement

@@ -66,7 +66,6 @@ azd env set AZD_PIM_PRIVILEGED_ROLE_IDS '<role-definition-guid>'
 azd env set AZD_PIM_LESS_PRIVILEGED_ROLE_SCOPE selected
 azd env set AZD_PIM_LESS_PRIVILEGED_ROLE_IDS ''
 
-azd env set AZD_PIM_GRAPH_CLIENT_ID <application-client-id>
 azd up
 ```
 
@@ -88,7 +87,6 @@ The GUI labels live/cached inventory with tenant and retrieval time, retains the
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `AZD_PIM_MODE` | `plan` | `plan` or `enforced`; report-only CA is intentionally not used. |
-| `AZD_PIM_GRAPH_CLIENT_ID` | Required for CLI Graph operations | Application (client) ID of the tenant-owned delegated Graph public client. |
 | `AZD_PIM_PRIVILEGED_ROLE_SCOPE` | `selected` | `selected` or every role where Graph returns `isPrivileged=true`. |
 | `AZD_PIM_CONFIRM_ALL_PRIVILEGED_ROLES` | `false` | Explicit acknowledgement required in enforced mode when every privileged role is selected. |
 | `AZD_PIM_PRIVILEGED_ROLE_IDS` | empty | JSON, semicolon, comma, or newline-delimited role definition IDs. |
@@ -155,9 +153,8 @@ Optional workflows add permissions only when enabled by the scripts:
 
 Some environments already have the required Microsoft Graph permissions consented and assigned. If Graph consent has not been completed previously, the deployment may require a **Global Administrator or Privileged Role Administrator**. See the detailed permissions and authentication guidance below before enabling optional workflows.
 
-The scripts use Microsoft Graph PowerShell for every Graph request and Azure CLI only to bind the run to the selected tenant and administrator. They calculate the core scopes plus permissions for all optional features currently enabled before making one authentication call. The shared authentication component then reuses a delegated `CurrentUser` context only when its tenant, cloud, client ID, account, and scopes match and a harmless role-definition read succeeds. When authentication is actually required, Microsoft Graph PowerShell uses its secured cache, Windows broker, or the normal browser flow. It never falls back to an Azure CLI Graph token or another interactive method.
+Use Azure CLI to select the intended tenant, subscription and administrator, then run the azd workflow. PIM uses Microsoft Graph PowerShell for delegated Graph requests. They calculate the core scopes plus permissions for all optional features currently enabled before making one authentication call. The shared authentication component then reuses a delegated `CurrentUser` context only when its tenant, cloud, client ID, account, and scopes match and a harmless role-definition read succeeds. When authentication is required, the scripts call `Connect-MgGraph -Scopes` with the SDK default Microsoft Graph Command Line Tools client. Sign in as the selected Azure CLI administrator and consent to the requested scopes according to your tenant policy. Read-only validation checks the cached Graph account, tenant and scopes. The deployed workload uses its managed identity and the separately reviewed runtime grants.
 
-Before running v2, register a [custom public-client app for delegated Graph PowerShell](https://learn.microsoft.com/powershell/microsoftgraph/authentication-commands#use-your-own-application) and configure the required delegated permissions and broker or browser redirects. Set `azd env set AZD_PIM_GRAPH_CLIENT_ID <application-client-id>` or fill in the Graph application client ID in the GUI configuration. For the GUI owned pilot, select the same app in the pilot's identity controls.
 
 The lifecycle hooks explicitly permit replacing a mismatched inherited Graph context because the expected account and tenant come from the selected Azure CLI user context. This avoids silently continuing as a different administrator. Optional permissions are not requested merely to avoid a possible future sign-in after configuration changes, so enabling a new optional workflow can require consent once on the next run. The plan fails on missing consent or directory roles rather than falling back to a weaker configuration.
 

@@ -106,14 +106,11 @@ Describe 'azd-pim deployment validation definitions' {
 
 Describe 'azd-pim exact cached context validation' {
     BeforeEach {
-        $script:previousClientId = $env:AZD_PIM_GRAPH_CLIENT_ID
-        $env:AZD_PIM_GRAPH_CLIENT_ID = '44444444-4444-4444-8444-444444444444'
         $env:AZURE_TENANT_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
         $env:AZURE_SUBSCRIPTION_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
     }
 
     AfterEach {
-        $env:AZD_PIM_GRAPH_CLIENT_ID = $script:previousClientId
         Remove-Item Env:AZURE_TENANT_ID, Env:AZURE_SUBSCRIPTION_ID -ErrorAction SilentlyContinue
     }
 
@@ -126,11 +123,11 @@ Describe 'azd-pim exact cached context validation' {
             Mock Import-Module
             Mock Get-MgContext { [pscustomobject] @{
                 TenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
-                ClientId = $env:AZD_PIM_GRAPH_CLIENT_ID
+                Environment = 'Global'; AuthType = 'Delegated'; Account = 'admin@example.test'
                 Scopes = @('RoleManagement.Read.Directory')
             } }
             Mock az {
-                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}'
+                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
             }
 
             { Initialize-AzdPimValidationContext } | Should -Not -Throw
@@ -139,25 +136,25 @@ Describe 'azd-pim exact cached context validation' {
         }
     }
 
-    It 'reports a distinct client mismatch for a matching tenant without connecting' {
+    It 'reports a distinct operator mismatch for a matching tenant without connecting' {
         InModuleScope Deployment.Validation {
             Mock Import-AzdEnvironment
             Mock Get-Module { [pscustomobject] @{ Version = [version] '2.42.0' } } -ParameterFilter { $ListAvailable }
             Mock Import-Module
             Mock az {
                 $global:LASTEXITCODE = 0
-                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}'
+                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
             }
             Mock Get-MgContext { [pscustomobject] @{
                 TenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
-                ClientId = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
+                Environment = 'Global'; AuthType = 'Delegated'; Account = 'foreign@example.test'
                 Scopes = @('RoleManagement.Read.Directory')
             } }
             Mock Connect-MgGraph
             $definition = Get-ProjectValidationDefinition | Where-Object id -eq 'context.cached-sessions'
             $result = & $definition.action
             $result.status | Should -Be 'fail'
-            $result.actual.failureCode | Should -Be 'context.graphClientMismatch'
+            $result.actual.failureCode | Should -Be 'context.graphOperatorMismatch'
             Should -Invoke Connect-MgGraph -Times 0 -Exactly
         }
     }
@@ -172,13 +169,13 @@ Describe 'azd-pim exact cached context validation' {
             Mock Import-Module
             Mock Get-MgContext { [pscustomobject] @{
                 TenantId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
-                ClientId = $env:AZD_PIM_GRAPH_CLIENT_ID
+                Environment = 'Global'; AuthType = 'Delegated'; Account = 'admin@example.test'
                 Scopes = @('RoleManagement.Read.Directory')
             } }
             Mock Set-AzdEnvironmentValue
             Mock az {
                 $global:LASTEXITCODE = 0
-                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}'
+                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
             }
 
             Initialize-AzdPimValidationContext
@@ -232,9 +229,9 @@ Describe 'azd-pim exact cached context validation' {
                 $global:LASTEXITCODE = 0
                 $script:azCalls++
                 if ($script:azCalls -eq 1) {
-                    return '{"id":"not-a-guid","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}'
+                    return '{"id":"not-a-guid","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
                 }
-                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}'
+                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
             }
 
             { Initialize-AzdPimValidationContext } | Should -Throw '*without valid GUIDs*'
@@ -244,7 +241,7 @@ Describe 'azd-pim exact cached context validation' {
                 $global:LASTEXITCODE = 0
                 $script:azCalls++
                 if ($script:azCalls -eq 1) {
-                    return '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}'
+                    return '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
                 }
                 ''
             }
@@ -262,7 +259,7 @@ Describe 'azd-pim exact cached context validation' {
             Mock Import-Module
             Mock az {
                 $global:LASTEXITCODE = 0
-                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}'
+                '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
             }
             Mock Get-MgContext { $null }
 
@@ -280,9 +277,9 @@ Describe 'azd-pim exact cached context validation' {
             Mock az {
                 $script:azCalls++
                 if ($script:azCalls -eq 1) {
-                    return '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}'
+                    return '{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
                 }
-                '{"id":"cccccccc-cccc-cccc-cccc-cccccccccccc","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}'
+                '{"id":"cccccccc-cccc-cccc-cccc-cccccccccccc","tenantId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","user":{"type":"user","name":"admin@example.test"}}'
             }
 
             { Initialize-AzdPimValidationContext } | Should -Throw '*subscription context does not match*'
@@ -297,6 +294,7 @@ Describe 'azd-pim exact cached context validation' {
                 EnableSessionRevocation = $false
             }
             $script:ValidationGraphContext = [pscustomobject] @{
+                Environment = 'Global'; AuthType = 'Delegated'; Account = 'admin@example.test'
                 Scopes = @('RoleManagement.Read.Directory')
             }
             Mock Get-AzdPimGraphPermissionScope {

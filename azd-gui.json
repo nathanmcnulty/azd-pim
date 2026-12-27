@@ -95,14 +95,6 @@
             ]
           },
           {
-            "id": "graphClientId",
-            "environmentVariable": "AZD_PIM_GRAPH_CLIENT_ID",
-            "label": "Delegated Graph application client ID",
-            "type": "text",
-            "required": true,
-            "help": "Application (client) ID of the tenant's PIM public-client app registration."
-          },
-          {
             "id": "emergencyAccessGroupId",
             "environmentVariable": "AZD_PIM_EMERGENCY_ACCESS_GROUP_ID",
             "label": "Emergency-access group object ID",

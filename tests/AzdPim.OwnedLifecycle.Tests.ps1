@@ -49,7 +49,8 @@ BeforeAll {
             $arm = $graph.Clone()
             $arm.Audience = 'https://management.azure.com'
             if ($this.Scenario -eq 'wrong-user') { $arm.SubjectId = $this.AppObject }
-            if ($this.Scenario -eq 'wrong-client') { $arm.ClientId = $this.AppObject }
+            $arm.ClientId = '04b07795-8ddb-461a-bbee-02f9e1bf7b46'
+            if ($this.Scenario -eq 'client-changed' -and $this.Calls.Contains('preprovision:begin')) { $arm.ClientId = $this.AppObject }
             if ($this.Scenario -eq 'wrong-home') { $arm.HomeAccountId = 'other.home' }
             if ($this.Scenario -eq 'wrong-tenant') { $arm.TenantId = $this.AppObject }
             if ($this.Scenario -eq 'wrong-audience') { $arm.Audience = $graph.Audience }
@@ -65,6 +66,7 @@ BeforeAll {
             $resource = "/subscriptions/$($this.Subscription)/resourceGroups/rg-fixture/providers/Microsoft.Logic/workflows/pim-revoke-fixture"
             if ($binding.workflowResourceId -cne $resource -or $binding.generation -ne 8 -or
                 $binding.operator.subjectId -cne $this.Subject -or $binding.operator.clientId -cne $this.Client -or
+                $binding.operator.armClientId -cne '04b07795-8ddb-461a-bbee-02f9e1bf7b46' -or
                 $binding.environmentName -cne 'dev' -or
                 $binding.inputs.AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID -cne $this.AppObject) { throw 'wrong binding DTO' }
             if ($phase -ceq 'postprovision' -and ($binding.workflowPrincipalId -cne $this.Principal -or
@@ -199,14 +201,14 @@ Describe 'Owned PIM hook lifecycle' {
         (Test-Path (Join-Path $fixtureRoot '.azure/dev/azd-pim-state.json')) | Should -BeTrue
     }
 
-    It 'rejects the shared Graph SDK application even when both owned operators agree' {
+    It 'accepts Graph PowerShell and Azure CLI clients for the same approved operator' {
         $transport.Client = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
-        { & $pre -OwnedLifecycleTransport $transport } | Should -Throw '*SDK app ID is reserved*'
-        $transport.Calls.Count | Should -Be 0
+        { & $pre -OwnedLifecycleTransport $transport } | Should -Not -Throw
+        $transport.Calls | Should -Contain 'preprovision:begin'
     }
 
     It 'rejects a mismatched operator before requests (<Scenario>)' -ForEach @(
-        @{ Scenario='wrong-user' }, @{ Scenario='wrong-client' }, @{ Scenario='wrong-home' },
+        @{ Scenario='wrong-user' }, @{ Scenario='wrong-home' },
         @{ Scenario='wrong-tenant' }, @{ Scenario='wrong-audience' }, @{ Scenario='app-only' }
     ) {
         $transport.Scenario = $Scenario
@@ -223,8 +225,8 @@ Describe 'Owned PIM hook lifecycle' {
         @($transport.Calls | Where-Object { $_ -match '^Graph:(PATCH|POST|DELETE):|^ARM:update$|^Output:' }).Count | Should -Be 0
     }
 
-    It 'rejects an identity change between hook entry and the first Graph request' {
-        $transport.Scenario = 'user-changed'
+    It 'rejects an identity change between hook entry and the first Graph request (<_>)' -ForEach @('user-changed', 'client-changed') {
+        $transport.Scenario = $_
         { & $pre -OwnedLifecycleTransport $transport } | Should -Throw
         $transport.Calls.Count | Should -Be 1
         $transport.Calls[0] | Should -Be 'preprovision:begin'
