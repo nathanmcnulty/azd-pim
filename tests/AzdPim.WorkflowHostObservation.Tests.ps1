@@ -37,6 +37,8 @@ function New-AzdPimDeploymentReceipt {
 }
 '@ | Set-Content -LiteralPath (Join-Path $fixtureScripts 'AzdPim.Common.psm1')
     @'
+function Clear-AzdPimEnforcementReview { }
+function Use-AzdPimEnforcementReview { }
 function New-AzdPimPlan {
     $tier = [pscustomobject]@{ roles = @(); roleRules = @() }
     [pscustomobject]@{ tenantId = '11111111-1111-4111-8111-111111111111'; tiers = @{ privileged = $tier; lessPrivileged = $tier } }

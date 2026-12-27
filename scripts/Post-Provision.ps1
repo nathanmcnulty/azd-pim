@@ -35,6 +35,13 @@ $postprovision = {
 
     $existingState = Get-AzdPimState
     $plan = New-AzdPimPlan -Configuration $configuration -State $existingState
+    if ($null -eq $owned) {
+        if ($interactive -and $configuration.Mode -eq 'enforced') {
+            Use-AzdPimEnforcementReview $plan $operator.account
+        } else {
+            Clear-AzdPimEnforcementReview
+        }
+    }
     $reportPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'reports/azd-pim-plan.json'
     Write-AzdPimPlanReport -Plan $plan -Path $reportPath
 

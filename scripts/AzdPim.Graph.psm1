@@ -1263,6 +1263,81 @@ function Invoke-AzdPimApply {
     return [pscustomobject]$state
 }
 
+function Get-AzdPimReviewPath {
+    $environment = if ($env:AZURE_ENV_NAME) { $env:AZURE_ENV_NAME } else { 'default' }
+    if ($environment -notmatch '\A[A-Za-z0-9_-]+\z') { throw 'Invalid azd environment name for enforcement review.' }
+    Join-Path (Split-Path -Parent $PSScriptRoot) ".azure/$environment/enforcement-review.sha256"
+}
+
+function Get-AzdPimReviewDigest {
+    param($Plan, [string] $Account)
+
+    function ConvertTo-OrderedReviewValue($Value) {
+        if ($Value -is [System.Collections.IDictionary]) {
+            $ordered = [ordered]@{}
+            foreach ($key in ($Value.Keys | Sort-Object -CaseSensitive)) {
+                $ordered[$key] = ConvertTo-OrderedReviewValue $Value[$key]
+            }
+            return $ordered
+        }
+        if ($Value -is [array]) {
+            return ,@($Value | ForEach-Object { ConvertTo-OrderedReviewValue $_ })
+        }
+        return $Value
+    }
+
+    # Hash the mutation plan and target, without generated timestamps, inventory
+    # or informational warnings. Only the digest is written to local state.
+    $review = @{
+        account = $Account
+        environment = $env:AZURE_ENV_NAME
+        subscription = $env:AZURE_SUBSCRIPTION_ID
+        plan = $Plan | Select-Object tenantId, mode, configuration, tiers
+        revocationApplicationObjectId = $env:AZD_PIM_REVOCATION_APPLICATION_OBJECT_ID
+        revocationApplicationClientId = $env:AZD_PIM_REVOCATION_APPLICATION_CLIENT_ID
+    }
+    $value = $review | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop | ConvertFrom-Json -AsHashtable -Depth 100 -DateKind String
+    $json = ConvertTo-OrderedReviewValue $value | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($json)))
+}
+
+function Clear-AzdPimEnforcementReview {
+    $path = Get-AzdPimReviewPath
+    if (Test-Path -LiteralPath $path) { [IO.File]::Delete($path) }
+}
+
+function Save-AzdPimEnforcementReview {
+    param($Plan, [string] $Account)
+    $path = Get-AzdPimReviewPath
+    $digest = Get-AzdPimReviewDigest $Plan $Account
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+    $temporary = "$path.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.File]::WriteAllText($temporary, $digest)
+        [IO.File]::Move($temporary, $path, $true)
+    } finally {
+        [IO.File]::Delete($temporary)
+    }
+}
+
+function Use-AzdPimEnforcementReview {
+    param($Plan, [string] $Account)
+    $path = Get-AzdPimReviewPath
+    $claimed = "$path.$([guid]::NewGuid().ToString('N')).used"
+    try {
+        [IO.File]::Move($path, $claimed)
+    } catch [IO.IOException] {
+        throw 'No pre-provision enforcement review is available. Run azd up to review the current plan.'
+    }
+    try {
+        if ([IO.File]::ReadAllText($claimed) -cne (Get-AzdPimReviewDigest $Plan $Account)) {
+            throw 'The enforcement plan or target changed after pre-provision review. Run azd up to review the current plan.'
+        }
+    } finally {
+        [IO.File]::Delete($claimed)
+    }
+}
+
 Export-ModuleMember -Function @(
     'Invoke-AzdPimWithLifecycleGraph',
     'New-AzdPimOwnedPlan',
@@ -1284,5 +1359,8 @@ Export-ModuleMember -Function @(
     'New-AzdPimDeviceAllowlistBody',
     'New-AzdPimPlan',
     'Write-AzdPimPlanReport',
+    'Clear-AzdPimEnforcementReview',
+    'Save-AzdPimEnforcementReview',
+    'Use-AzdPimEnforcementReview',
     'Invoke-AzdPimApply'
 )

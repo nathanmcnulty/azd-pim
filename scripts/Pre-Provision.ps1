@@ -10,6 +10,7 @@ $preprovision = {
     param($owned)
     if ($null -eq $owned) {
         Import-AzdEnvironment
+        Clear-AzdPimEnforcementReview
 
         $graphModule = Get-Module -ListAvailable Microsoft.Graph.Authentication | Sort-Object Version -Descending | Select-Object -First 1
         if (-not $graphModule -or $graphModule.Version -lt [version]'2.42.0') {
@@ -79,6 +80,7 @@ $preprovision = {
                 throw 'Enforced deployment was not confirmed. The plan report is available for review.'
             }
         }
+        if ($interactive) { Save-AzdPimEnforcementReview $plan $operator.account }
     }
 }
 if ($PSBoundParameters.ContainsKey('OwnedLifecycleTransport')) {

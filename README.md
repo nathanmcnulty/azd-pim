@@ -154,6 +154,10 @@ Some environments already have the required Microsoft Graph permissions consente
 
 Sign in to Azure CLI as the deployment administrator. The hooks look up the azd environment's subscription in that cache and verify the tenant and Graph account. Interactive setup uses the standard Microsoft Graph PowerShell client and reuses a matching usable context when possible. Plan mode requests read scopes for roles, PIM policy, authentication contexts and Conditional Access. The emergency-access group adds a group-read scope. Only enforced deployments request write scopes, with additional delegated permissions for the features selected. The workload uses its own managed identity grants.
 
+Interactive enforcement requires the post-provision plan to match the plan
+approved in pre-provision. If the plan or target changes, rerun `azd up` to review
+the new plan before applying it.
+
 For an unattended deployment, set `AZD_NON_INTERACTIVE=true` in the calling process and use `azd up --no-prompt` with subscription, location and configuration selected. The hook uses the signed-in Azure CLI user cache to request the exact Graph scopes and passes that token to Graph PowerShell for the current hook process. The Azure CLI client must already be eligible and consented for those scopes. Some tenants or scopes require the interactive Graph PowerShell path. The hook exits if the cached account, tenant or permissions are insufficient. For unattended enforcement, set `AZD_PIM_CONFIRM_ENFORCED=true` and any applicable all-role acknowledgement only after reviewing the plan.
 
 
