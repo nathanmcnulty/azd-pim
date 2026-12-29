@@ -76,9 +76,9 @@
     },
     {
       "id": "notification-contracts",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
-      "sourceRevision": "bc2cf2aad4ff5ebadabe8fd0f0efcf71d94d0e0f",
+      "sourceRevision": "f52cf8902f841d1ea62912a6c8ee8842e7d4ebc9",
       "files": [
         {
           "source": "schemas/notification-envelope.schema.json",
